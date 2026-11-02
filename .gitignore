@@ -1,0 +1,17 @@
+# Build output
+target/
+build/
+out/
+*.class
+
+# NetBeans project state (the project files themselves are useful; private state is not)
+nbproject/private/
+nbproject/build-impl.xml.bak
+
+# Runtime data written by the till
+orders_data.ser
+*.log
+
+# OS noise
+.DS_Store
+Thumbs.db

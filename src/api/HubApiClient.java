@@ -1,0 +1,294 @@
+package api;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.reflect.TypeToken;
+import java.io.IOException;
+import java.lang.reflect.Type;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/** Centralized typed HTTP boundary for the existing Hub desktop API. */
+public final class HubApiClient {
+    private static final Gson GSON = new Gson();
+    private static final Type PRODUCT_LIST_TYPE = new TypeToken<List<HubProduct>>() { }.getType();
+    private static final Type MEAL_LIST_TYPE = new TypeToken<List<HubMeal>>() { }.getType();
+    private static final Type RECIPE_LIST_TYPE = new TypeToken<List<HubRecipeLine>>() { }.getType();
+    private static final Type KITCHEN_LIST_TYPE = new TypeToken<List<HubKitchenOrder>>() { }.getType();
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(15);
+
+    private final String baseUrl;
+    private final HttpClient httpClient;
+
+    public HubApiClient() {
+        this(HubConfig.baseUrl());
+    }
+
+    HubApiClient(String baseUrl) {
+        this.baseUrl = HubConfig.validateBaseUrl(baseUrl);
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(8))
+                .build();
+    }
+
+    public HubSession openSession(String licenseKey) throws HubApiException {
+        verifyLicense(licenseKey);
+        String token = requestLicenseToken(licenseKey);
+        HubShopProfile shop = getShopProfile(token);
+        return new HubSession(token, shop, licenseKey);
+    }
+
+    public void verifyLicense(String licenseKey) throws HubApiException {
+        JsonObject response = postJson("/api/desktop/license/verify",
+                Map.of("licenseKey", licenseKey), null);
+        if (!response.has("valid") || !response.get("valid").getAsBoolean()) {
+            throw new HubApiException(errorMessage(response, "License verification failed"), 403, false);
+        }
+    }
+
+    public String requestLicenseToken(String licenseKey) throws HubApiException {
+        JsonObject response = postJson("/api/desktop/auth/token",
+                Map.of("licenseKey", licenseKey), null);
+        if (!response.has("token") || response.get("token").isJsonNull()) {
+            throw new HubApiException(errorMessage(response, "Hub did not issue a terminal token"), 401, false);
+        }
+        return response.get("token").getAsString();
+    }
+
+    public HubShopProfile getShopProfile(String token) throws HubApiException {
+        JsonObject response = getJson("/api/desktop/shop", token);
+        return GSON.fromJson(response, HubShopProfile.class);
+    }
+
+    public List<HubProduct> getProducts(String token, boolean refresh) throws HubApiException {
+        String body = request("GET", "/api/desktop/products?refresh=" + refresh, null, token);
+        try {
+            var response = new JsonParser().parse(body);
+            if (response.isJsonArray()) {
+                List<HubProduct> products = GSON.fromJson(response, PRODUCT_LIST_TYPE);
+                return products == null ? new ArrayList<>() : products;
+            }
+            if (response.isJsonObject()) {
+                throw new HubApiException(errorMessage(response.getAsJsonObject(),
+                        "Hub returned an invalid product catalogue"), 502, true);
+            }
+        } catch (HubApiException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new HubApiException("Hub returned an invalid product catalogue", 502, true);
+        }
+        throw new HubApiException("Hub returned an invalid product catalogue", 502, true);
+    }
+
+    public HubProduct getProductByBarcode(String token, String barcode) throws HubApiException {
+        String encoded = URLEncoder.encode(barcode, StandardCharsets.UTF_8).replace("+", "%20");
+        JsonObject response = getJson("/api/desktop/products/barcode/" + encoded, token);
+        return GSON.fromJson(response, HubProduct.class);
+    }
+
+    public HubSaleResponse submitSale(String token, HubSaleRequest sale) throws HubApiException {
+        String response = request("POST", "/api/desktop/sales", GSON.toJson(sale), token);
+        try {
+            HubSaleResponse saleResponse = GSON.fromJson(response, HubSaleResponse.class);
+            if (saleResponse == null || saleResponse.id == null || saleResponse.totalAmount == null) {
+                throw new HubApiException("Hub returned an incomplete sale confirmation", 502, true);
+            }
+            return saleResponse;
+        } catch (HubApiException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new HubApiException("Hub returned an invalid sale confirmation", 502, true);
+        }
+    }
+
+    // ------------------------------------------------------------------ food service
+    //
+    // Everything below needs the Hub to have food service enabled for this shop. The Hub enforces
+    // that itself (plan + the shop's own switch) and answers 403 or 409 otherwise, naming which of the
+    // two is missing - so the client reports the reason rather than guessing.
+
+    /** The menu: every meal with its cost, margin and whether it can be made right now. */
+    public List<HubMeal> getMenu(String token) throws HubApiException {
+        String body = request("GET", "/api/food/meals", null, token);
+        try {
+            List<HubMeal> meals = GSON.fromJson(new JsonParser().parse(body), MEAL_LIST_TYPE);
+            return meals == null ? new ArrayList<>() : meals;
+        } catch (RuntimeException e) {
+            throw new HubApiException("Hub returned an invalid menu", 502, true);
+        }
+    }
+
+    /** One meal's recipe, for showing "what is in this" at the till. */
+    public List<HubRecipeLine> getRecipe(String token, long mealId) throws HubApiException {
+        String body = request("GET", "/api/food/meals/" + mealId + "/recipe", null, token);
+        try {
+            List<HubRecipeLine> recipe = GSON.fromJson(new JsonParser().parse(body), RECIPE_LIST_TYPE);
+            return recipe == null ? new ArrayList<>() : recipe;
+        } catch (RuntimeException e) {
+            throw new HubApiException("Hub returned an invalid recipe", 502, true);
+        }
+    }
+
+    /** A fresh, short-lived URL for a meal photo. Null when the meal has none. */
+    public String getMealImageUrl(String token, long mealId) throws HubApiException {
+        try {
+            JsonObject response = getJson("/api/food/meals/" + mealId + "/image-url", token);
+            return response.has("url") && !response.get("url").isJsonNull()
+                    ? response.get("url").getAsString() : null;
+        } catch (HubApiException notFound) {
+            if (notFound.getStatusCode() == 404) {
+                return null;
+            }
+            throw notFound;
+        }
+    }
+
+    /** The kitchen queue: service orders still waiting, oldest first. */
+    public List<HubKitchenOrder> getKitchenQueue(String token) throws HubApiException {
+        String body = request("GET", "/api/food/orders", null, token);
+        try {
+            List<HubKitchenOrder> queue = GSON.fromJson(new JsonParser().parse(body), KITCHEN_LIST_TYPE);
+            return queue == null ? new ArrayList<>() : queue;
+        } catch (RuntimeException e) {
+            throw new HubApiException("Hub returned an invalid kitchen queue", 502, true);
+        }
+    }
+
+    /**
+     * Advances one order to its next state.
+     *
+     * <p>The Hub allows one step at a time and never backwards; an illegal move is 409, and the
+     * message names what is allowed next. Treat that as a refusal to show, not as a reason to retry.
+     */
+    public HubKitchenOrder advanceOrder(String token, long orderId, String state) throws HubApiException {
+        // PATCH, not POST: the Hub models this as a partial update of one field on an existing order.
+        // A POST here would 405 and look like the order had vanished.
+        String body = request("PATCH", "/api/food/orders/" + orderId + "/state",
+                GSON.toJson(Map.of("state", state)), token);
+        try {
+            return GSON.fromJson(new JsonParser().parse(body), HubKitchenOrder.class);
+        } catch (RuntimeException e) {
+            throw new HubApiException("Hub returned an invalid order", 502, true);
+        }
+    }
+
+    /** The printable kitchen ticket, as PDF bytes. */
+    public byte[] getTicket(String token, long orderId) throws HubApiException {
+        return requestBytes("/api/food/orders/" + orderId + "/ticket", "application/pdf", token);
+    }
+
+    private JsonObject getJson(String path, String token) throws HubApiException {
+        String response = request("GET", path, null, token);
+        return parseObjectOrArray(response);
+    }
+
+    private JsonObject postJson(String path, Object body, String token) throws HubApiException {
+        return parseObjectOrArray(request("POST", path, GSON.toJson(body), token));
+    }
+
+    private String request(String method, String path, String body, String token) throws HubApiException {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .timeout(REQUEST_TIMEOUT)
+                .header("Accept", "application/json");
+        if (token != null && !token.isBlank()) {
+            builder.header("Authorization", "Bearer " + token);
+        }
+        if (body == null) {
+            builder.method(method, HttpRequest.BodyPublishers.noBody());
+        } else {
+            builder.header("Content-Type", "application/json")
+                    .method(method, HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+        }
+
+        try {
+            HttpResponse<String> response = httpClient.send(builder.build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                int status = response.statusCode();
+                String message = errorMessageFromBody(response.body(),
+                        "Hub request failed (" + status + ")");
+                boolean retryable = status == 408 || status == 429 || status >= 500;
+                throw new HubApiException(message, status, retryable);
+            }
+            return response.body();
+        } catch (IOException e) {
+            throw new HubApiException("Could not reach Hub: " + e.getMessage(), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new HubApiException("Hub request was interrupted", e);
+        }
+    }
+
+    private byte[] requestBytes(String path, String accept, String token) throws HubApiException {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .timeout(REQUEST_TIMEOUT)
+                .header("Accept", accept)
+                .GET();
+        if (token != null && !token.isBlank()) {
+            builder.header("Authorization", "Bearer " + token);
+        }
+        try {
+            HttpResponse<byte[]> response = httpClient.send(builder.build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                String message = errorMessageFromBody(
+                        new String(response.body(), StandardCharsets.UTF_8),
+                        "Hub request failed (" + response.statusCode() + ")");
+                boolean retryable = response.statusCode() == 408 || response.statusCode() == 429
+                        || response.statusCode() >= 500;
+                throw new HubApiException(message, response.statusCode(), retryable);
+            }
+            return response.body();
+        } catch (IOException e) {
+            throw new HubApiException("Could not reach Hub: " + e.getMessage(), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new HubApiException("Hub request was interrupted", e);
+        }
+    }
+
+    private static JsonObject parseObjectOrArray(String json) throws HubApiException {
+        try {
+            var parsed = new JsonParser().parse(json);
+            if (parsed.isJsonObject()) {
+                return parsed.getAsJsonObject();
+            }
+            if (parsed.isJsonArray()) {
+                JsonObject wrapper = new JsonObject();
+                wrapper.add("items", parsed.getAsJsonArray());
+                return wrapper;
+            }
+            return new JsonObject();
+        } catch (RuntimeException e) {
+            throw new HubApiException("Hub returned an invalid JSON response", 502, true);
+        }
+    }
+
+    private static String errorMessage(JsonObject response, String fallback) {
+        if (response != null && response.has("error") && !response.get("error").isJsonNull()) {
+            return response.get("error").getAsString();
+        }
+        return fallback;
+    }
+
+    private static String errorMessageFromBody(String body, String fallback) {
+        try {
+            var parsed = new JsonParser().parse(body);
+            if (parsed.isJsonObject()) {
+                return errorMessage(parsed.getAsJsonObject(), fallback);
+            }
+        } catch (RuntimeException ignored) {
+            // HTTP status remains authoritative when an error body is empty or non-JSON.
+        }
+        return fallback;
+    }
+}

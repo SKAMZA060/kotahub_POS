@@ -1,0 +1,1163 @@
+================================================================================
+ SEKATIFOODSERVICE  ->  SPAZAHUB "HUB" BACKEND  +  MAVEN BUILD
+ TECHNICAL ASSESSMENT AND CONVERSION BLUEPRINT
+================================================================================
+ Project assessed : /home/kamogelo-sekati/SekatiFoodService-main
+ Target backend   : /home/kamogelo-sekati/hub  (com.spazahub:hub, Spring Boot 3.4.5)
+ Assessment date  : 2026-11-02
+ Method           : source read of all 97 Java files, dependency/classpath audit,
+                    verified javac compile baseline, CVE scan of declared libraries,
+                    and endpoint/schema comparison against the hub backend.
+================================================================================
+
+
+--------------------------------------------------------------------------------
+ 1. EXECUTIVE SUMMARY
+--------------------------------------------------------------------------------
+
+ THE SHORT VERSION
+ -----------------
+ * The app is a Java Swing restaurant POS, built with NetBeans/Ant (build.xml +
+   nbproject), targeting Java 17, main class Main.Main.
+ * It is NOT currently buildable. 15 compile errors, from exactly two causes:
+       (1) com.github.kwhat:jnativehook is imported but the jar is not bundled.
+       (2) Forms/PaymentDialogue.java imports com.kitfox.svg (svg-salamander) but
+           the bundled jsvg-1.4.0.jar is a DIFFERENT library (com.github.weisj).
+           Both imports are unused -> deleting them fixes it.
+   Proof: with those two issues neutralised, all 97 files compile cleanly and
+   produce 158 classes. So the codebase itself is healthy; the build is not.
+ * The 132 jars in the project root are a classpath dump, not a dependency list.
+   Only 12 of them are actually used by source code. Roughly 90 are dead weight
+   (Kafka *server* internals, Jersey/Jetty servlet stack, Scala runtime, Jackson,
+   Hadoop/ZooKeeper bits) and account for most of the CVE surface.
+ * Maven conversion is low risk and mechanical - see section 12 for a complete,
+   drop-in pom.xml.
+ * Hub integration is NOT purely mechanical. The hub is a spaza/retail POS ledger
+   (products with barcodes + quantity, sales, stock-take, invoicing, licensing).
+   SekatiFoodService is a restaurant POS with INGREDIENTS, RECIPES, ORDER STATUS
+   LIFECYCLE and CUSTOMER NAMES. Three of those four concepts DO NOT EXIST in the
+   hub schema. They must be added to the hub (new Flyway migration + endpoints),
+   or kept local. This is the single biggest decision in the project.
+
+ RECOMMENDED PATH
+ -----------------
+   Phase 0  Fix the build (2 blockers) + move to Maven, behaviour unchanged.
+   Phase 1  Add a thin HTTP client layer; switch products + sales to the hub.
+   Phase 2  Add the restaurant concepts the hub lacks (recipes, ingredients,
+            order status, customer name) as a hub migration + API, then retire
+            the local MySQL tables and the Kafka pipeline.
+   Phase 3  Offline tolerance (local cache + outbox queue) - the hub's
+            /api/desktop/heartbeat already expects a "pendingQueue" count, so the
+            backend was designed with a store-and-forward till in mind.
+
+ DO NOT DO THIS: point the desktop app straight at the hub's MySQL database.
+ The hub is multi-tenant (every row is scoped by owner_id), enforces licensing
+ and subscription gating, and isolates shops in its service layer. Bypassing it
+ with a JDBC connection would delete all of that and leak other shops' data.
+
+
+--------------------------------------------------------------------------------
+ 2. PROJECT INVENTORY
+--------------------------------------------------------------------------------
+
+ LOCATION          /home/kamogelo-sekati/SekatiFoodService-main
+ BUILD SYSTEM      NetBeans Ant  (build.xml + nbproject/build-impl.xml)
+ JAVA LEVEL        javac.source=17, javac.target=17, platform JDK_17
+ MAIN CLASS        Main.Main
+ ARTIFACT          dist/SekatiFoodService.jar
+ TESTS             NONE. src/test does not exist. No JUnit, no assertions.
+ SOURCE FILES      97 .java  ->  8,450 lines (incl. 25 NetBeans .form files)
+ THIRD-PARTY JARS  132 in project root
+ VCS               git present, .gitignore only ignores /build/ and /dist/
+                   (the 132 jars and /target are committed)
+
+ PACKAGE LAYOUT (note: capitalised directory names, not reverse-domain)
+   Main/            Main            application entry point, screen switching
+   MainSystem/      MainSystem      JFrame shell
+                    POS             main POS screen, seeds demo data, starts Kafka
+   Forms/           Login Signin PoSMain DashMain Menu Header Dashboard
+                    Order Inventory Products BusinessRecords PaymentDialogue
+                    Assets WindowsButton
+   SwingItem/       Cart CartItems Item OrderLists OrderPanel
+   SwingComponents/ Background MainPanel ModernScrollBarUI PanelItem
+                    PictureBox Profile ScrollBar WrapLayout
+   Swing/           Button ButtonMenu ButtonOutLine DotLabel ImageAvatar
+                    MyPasswordField MyTextField PanelRound
+   Models/          Product Ingredient Cart CartItem InventoryManager User
+                    OrderData OrderDetails OrderItemData PaymentData
+                    ModelEquiptment FileInfo
+   services/        AuthService ProductDAO IngredientDAO OrderDAO RecordDAO
+                    PaymentChartService FileSaver InvoiceGenerator
+   Database/        DataBaseConnection KafkaConfig OrderKafkaProducer
+                    OrderKafkaConsumer
+   utils/           BCrypt (vendored org.mindrot.jbcrypt) PasswordHasher
+                    CurrencyRenderer GlobalKeyListener PrintHelper ReceiptPrinter
+                    RestockPanel
+   GraphComponents/ GraphItems/ GraphsTools/ JComponents/   charting widgets
+   resources        icons/ (47)  logos/ (1)  ProductImages/ (1)
+                    Placeholders/ (1)  properties/ (1)
+
+ ENTRY FLOW
+   Main.main -> SwingUtilities.invokeLater -> FlatLightLaf.setup()
+             -> GlobalKeyListener.startListening()
+             -> new MainSystem() -> setVisible(true)
+
+
+--------------------------------------------------------------------------------
+ 3. VERIFIED BUILD BASELINE  (evidence, not opinion)
+--------------------------------------------------------------------------------
+
+ Command run (against the 132 bundled jars only):
+
+   javac --release 17 -encoding UTF-8 -cp "<all root jars>" -d out $(find src -name '*.java')
+
+ RESULT: 15 errors, 0 classes produced.
+
+   src/Forms/PaymentDialogue.java:7   package com.kitfox.svg does not exist
+   src/Forms/PaymentDialogue.java:8   package com.kitfox.svg does not exist
+   src/utils/GlobalKeyListener.java  (13 errors - 2 missing packages, 11 symbols)
+
+ Root cause 1 - WRONG LIBRARY, AND IT IS NOT USED
+   PaymentDialogue.java imports com.kitfox.svg.SVGDiagram / SVGUniverse on lines
+   7-8 and references them NOWHERE else. The bundled jsvg-1.4.0.jar contains
+   com.github.weisj.jsvg, a completely different project. Verified with
+   `unzip -l jsvg-1.4.0.jar | grep com/kitfox` -> 0 matches.
+   FIX: delete those two import lines. No replacement dependency needed.
+
+ Root cause 2 - GENUINELY MISSING DEPENDENCY
+   utils/GlobalKeyListener.java uses com.github.kwhat.jnativehook.GlobalScreen,
+   NativeKeyEvent, NativeKeyListener, NativeHookException. No such jar exists in
+   the project (verified: `ls *jnative*` -> not found) and the NetBeans classpath
+   refers to ${libs.KeyboardShortcard.classpath} which is UNDEFINED in
+   nbproject/project.properties.
+   FIX: add com.github.kwhat:jnativehook:2.2.2 (on Maven Central, reachable -
+   verified HTTP 200).
+
+ PROOF THE REST IS CLEAN
+   Recompiled a scratch copy with the dead svg imports removed and a 4-line stub
+   for GlobalKeyListener:
+       javac --release 17 ... -> EXIT=0, 158 class files.
+   Conclusion: zero other compile defects. Nothing to untangle before Maven.
+
+ CONSEQUENCE
+   The Ant build is broken TODAY. `ant clean jar` cannot succeed. Whatever jar
+   currently sits in dist/ was produced before these files were added, or with a
+   NetBeans-internal library that is not in this repository. Any Maven conversion
+   will therefore look like it "fixed the build" - it will actually be revealing
+   that the build was already dead.
+
+
+--------------------------------------------------------------------------------
+ 4. CURRENT ARCHITECTURE (as built)
+--------------------------------------------------------------------------------
+
+   +---------------------------- Java Swing client ----------------------------+
+   |                                                                          |
+   |  Main.Main -> MainSystem(JFrame) -> Login -> POS -> Cart -> Receipt      |
+   |                                                   |                      |
+   |  AuthService   ProductDAO   IngredientDAO   OrderDAO   RecordDAO         |
+   |  FileSaver     PaymentChartService                                       |
+   |        |            |             |            |                         |
+   |        +------------+-------------+------------+                         |
+   |                          |                                               |
+   |                DataBaseConnection (HikariCP, singleton)                  |
+   |                          |                                               |
+   |              jdbc:mysql://localhost:3306/SekatiFoodServices              |
+   |                                                                          |
+   |  OrderDAO also -> OrderKafkaProducer -> 192.168.18.200:9092              |
+   |                        topics: pos-orders, pos-payments                  |
+   |  POS also     -> OrderKafkaConsumer (group "pos-consumer-group")         |
+   |                        consumes the same two topics -> writes to MySQL   |
+   +--------------------------------------------------------------------------+
+
+ Everything is one process. There is no server, no API, no authentication
+ boundary. The MySQL credentials live in src/properties/database.properties and
+ are read from the classpath or from the relative path "src/properties/...".
+
+
+--------------------------------------------------------------------------------
+ 5. HOW EACH FEATURE WORKS TODAY
+--------------------------------------------------------------------------------
+
+ 5.1  LOGIN  (Forms/Login.java -> services/AuthService.java)
+      - Inputs: username, password, and a ROLE dropdown (admin/manager/cashier/staff).
+      - AuthService.authenticate(username, password, role) runs:
+          SELECT user_id, username, email, password_hash, first_name, last_name,
+                 role, is_active, failed_login_attempts, account_locked_until,
+                 last_login
+          FROM users
+          WHERE (username = ? OR email = ?) AND is_active = 1
+      - BCrypt verify (work factor 12 on hashing).
+      - Lockout: 5 failed attempts -> account_locked_until = NOW() + 30 minutes.
+      - Every attempt is written to login_audit (user_id, login_success,
+        failure_reason).
+      - Success -> update last_login -> Main.poSMenu().
+      - NOTE: every role lands on the same POS screen; the role only gates the
+        credential check. No authorisation after login.
+      - Logging uses org.apache.log4j (reload4j on the classpath).
+
+ 5.2  ADMIN / STAFF SIGN-IN  (Forms/Signin.java)
+      - Same AuthService call, then Main.Menu() -> DashMain dashboard.
+      - Window title "Admin Control". No separate privilege model.
+
+ 5.3  POS SCREEN  (MainSystem/POS.java, Forms/PoSMain.java)
+      - On construction it:
+          * calls startKafkaConsumer() -> new OrderKafkaConsumer("pos-consumer-group")
+          * initializeInventory() / require(...) -> seeds ingredients
+          * createProductRecipes() -> seeds product_recipes
+          * addDefaultProducts() -> seeds demo products
+        i.e. it self-seeds a demo catalogue on every start.
+      - Product tiles are built from ProductDAO.getAllProducts() + images.
+      - Item click -> Cart.addItem(product, qty).
+
+ 5.4  CART / CHECKOUT  (SwingItem/Cart.java, Models/Cart.java)
+      processTransactionInBackground():
+        1. conn = DataBaseConnection.getConnection(); conn.setAutoCommit(false)
+        2. validateInventory(conn)
+              for each line: InventoryManager.canProductBeMade(name, qty)
+              i.e. recipe(ingredient -> qty) * cartQty <= current_stock
+              failure -> rollback + notification "Cannot make X - insufficient ingredients"
+        3. saveOrderAndPayment(conn)
+              orderNumber = generateOrderNumber()   <-- see DEFECT below
+              OrderDAO.saveOrder(...)     -> INSERT orders, INSERT order_items,
+                                             then publish JSON to pos-orders
+              OrderDAO.savePayment(...)   -> INSERT payments,
+                                             then publish JSON to pos-payments
+        4. updateInventory(conn) -> InventoryManager.makeProduct(...) for each line
+                                    (UPDATE ingredients SET current_stock = current_stock - ?)
+        5. commit
+      On success: refresh inventory panel + order chart, append the order row to
+      the UI, clear the cart, then ReceiptPrinter.printReceipt(orderNumber) on a
+      background thread (java.awt.print, restaurant logo, optional kitchen copy).
+
+      DEFECT - the "transaction" is a lie.
+        OrderDAO.saveOrder -> saveOrderToDatabase(order) opens its OWN connection
+        via DataBaseConnection.getInstance().getConnection() and auto-commits.
+        The conn passed in from Cart is never used for the inserts. So if
+        updateInventory() fails, the rollback in Cart undoes nothing: the order
+        and payment rows are already committed. Orders can exist with stock that
+        was never deducted.
+
+      DEFECT - order numbers collide.
+        generateOrderNumber() returns a random int in 100..999 (String.valueOf).
+        That is a 900-value space, used as the business key for orders, order
+        items and payments. At a busy lunch service collisions are near-certain.
+
+ 5.5  KAFKA PIPELINE  (Database/KafkaConfig, OrderKafkaProducer/Consumer)
+      - Broker hardcoded: BOOTSTRAP_SERVERS = "192.168.18.200:9092".
+      - Producer: acks=all, retries=3, StringSerializer, Gson JSON payload.
+      - Consumer: groupId supplied by caller, auto-commit=true (and also calls
+        commitSync each poll), auto-offset-reset=earliest.
+      - DEFECT - every order is written to MySQL TWICE.
+        OrderDAO.saveOrder writes the row, then produces to pos-orders.
+        The app's OWN consumer subscribes to pos-orders and calls
+        saveOrderToDatabase(order) again. Same for payments. There is no
+        idempotency key and no unique constraint on order_number, so a single
+        checkout produces two order rows and two order_items sets.
+      - testConnection() calls producer.beginTransaction() which throws
+        unless transactional.id is configured -> the "connection test" always
+        reports failure.
+      - Kafka here adds no value: it is in-process, same JVM, same database.
+        It is a loopback that duplicates data.
+
+ 5.6  PRODUCTS  (Forms/Products.java -> services/ProductDAO.java)
+      - addProduct    INSERT products(product_name, product_price,
+                        product_description, product_category, image_path)
+      - getProductById / getAllProducts / getProductsByCategory
+                        SELECT ... WHERE is_active = TRUE
+      - updateProduct UPDATE products SET ...
+      - deleteProduct soft delete: UPDATE products SET is_active = FALSE
+      - hardDeleteProduct: DELETE product_recipes then DELETE products
+                        (real JDBC transaction with rollback - done correctly)
+      - productExists, getAllCategories (SELECT DISTINCT product_category)
+      - Images are copied to the filesystem by saveImageToFileSystem() and the
+        path stored in image_path.
+
+ 5.7  INVENTORY / INGREDIENTS  (Forms/Inventory.java, utils/RestockPanel.java
+      -> services/IngredientDAO.java, Models/InventoryManager.java)
+      - Full ingredient CRUD, addStock / deductStock, updateStock.
+      - getLowStockIngredients: WHERE current_stock <= reorder_level
+      - getTotalInventoryValue: SUM(current_stock * unit_cost)
+      - getCategories, searchIngredientsByName (LIKE), getIngredientCount
+      - getAllIngredients(sortBy) validates the sort column with
+        validSortColumns.contains(sortBy) - a SUBSTRING test, not a set
+        membership test. ("name, current_stock" passes; any string that is a
+        substring of the whitelist passes.) Not exploitable for arbitrary SQL,
+        but it is the wrong pattern and should become a Set<String>.
+      - PrintHelper prints the stock list to a printer.
+
+ 5.8  RECIPES  (Models/Product.java + product_recipes table)
+      - Product holds Map<Ingredient, Double> recipe.
+      - canBeMade(qty) / canBeMade(qty, inventoryManager) decide whether stock
+        supports the order. This is the heart of the restaurant model and is
+        what the hub does not have.
+
+ 5.9  DASHBOARD / ORDERS  (Forms/Dashboard.java, Forms/Order.java,
+      Forms/DashMain.java, services/PaymentChartService.java)
+      - OrderDAO.getAllOrders(): SELECT * FROM orders ORDER BY order_date DESC
+      - searchOrdersByNumber(searchText): LIKE on order_number
+      - updateOrderStatus(orderNumber, status)
+      - markAllOrdersAsCompleted(): UPDATE orders SET order_status='Completed'
+                                     WHERE order_status IN ('Preparing')
+      - Revenue/order gauges (today vs total), monthly revenue charts
+        (GraphComponents/GraphItems), order table with status.
+      - PaymentChartService: daily and monthly payment totals grouped by
+        payment_method where status='Completed', plus getPaymentSummary().
+
+ 5.10 BUSINESS RECORDS / EQUIPMENT  (Forms/BusinessRecords.java -> RecordDAO)
+      - INSERT equipmentcost(itemID, itemName, itemPrice, itemSupplier,
+        itemSeller, invoice, itemQty)
+      - Query by invoice, list all. Simple expense/asset register.
+
+ 5.11 DOCUMENTS  (services/FileSaver.java, InvoiceGenerator.java)
+      - savePdfToDatabase: INSERT documents(file_name, file_data BLOB,
+        content_type, file_size, upload_date)
+      - getAllFilesAsFileInfo: SELECT * FROM documents ORDER BY upload_date DESC
+      - InvoiceGenerator.generateInvoiceNumber(): "INV-yyyyMMdd-NNNN" from an
+        in-memory static counter (resets to 1 at 9999 and on every restart ->
+        not unique across sessions).
+
+ 5.12 UI / LOOK & FEEL
+      - FlatLaf 3.4.1 (+ flatlaf-extras FlatAnimatedLafChange)
+      - raven.toast Notifications (swing-toast-notifications 1.0.2)
+      - MigLayout 5.3.0 (jar has no version in the filename; read from
+        MANIFEST Bundle-Version)
+      - TimingFramework 0.55 for the slide animations
+      - jnativehook GlobalKeyListener (global hotkeys - print-in security path)
+
+
+--------------------------------------------------------------------------------
+ 6. DATABASE OBJECTS USED BY THIS APP
+--------------------------------------------------------------------------------
+
+ Database: SekatiFoodServices (MySQL 8, localhost:3306)
+
+   products          product_id, product_name, product_price, product_description,
+                     product_category, image_path, is_active
+   product_recipes   product_id, ingredient_id, quantity          (join)
+   ingredients       ingredient_id, name, unit, current_stock,
+                     reorder_level, unit_cost, category
+   orders            order_number, customer_name, order_time, total_amount,
+                     order_status, item_count, order_date
+   order_items       order_number, product_name, product_description,
+                     quantity, unit_price, subtotal, product_id
+   payments          order_number, payment_method, amount, status, timestamp
+   users             user_id, username, email, password_hash, role, first_name,
+                     last_name, employee_id, is_active, last_login,
+                     failed_login_attempts, account_locked_until
+   login_audit       user_id, login_success, failure_reason, ...
+   equipmentcost     itemID, itemName, itemPrice, itemSupplier, itemSeller,
+                     invoice, itemQty
+   documents         file_name, file_data BLOB, content_type, file_size,
+                     upload_date
+
+ NOTE: there is no schema/DDL script in the repository. This list is
+ reconstructed from the SQL in the DAOs. Before any migration you should dump
+ the live schema (`mysqldump --no-data`) to confirm types, keys and indexes.
+
+
+--------------------------------------------------------------------------------
+ 7. THE HUB BACKEND - WHAT IT ACTUALLY OFFERS
+--------------------------------------------------------------------------------
+
+ Stack    Spring Boot 3.4.5, Java 21, JPA/Hibernate, Flyway (V1..V19),
+          Spring Security + JWT (jjwt 0.12.6), MySQL, Thymeleaf web UI,
+          AWS S3, OpenPDF, Actuator.
+ Base URL http://<host>:8081  (server.port=${SERVER_PORT:8081})
+ Multi-tenancy: every product/sale is scoped by owner_id (users.id). A "shop
+ owner" owns the books; staff rows point at their owner via account_owner_id.
+
+ 7.1 DESKTOP-FACING API (already exists - this is the integration surface)
+
+   PUBLIC (no token):
+   POST /api/desktop/auth/login
+        body {email, password, totpCode?}
+        200  {token, userId}
+        401  {error} or {error, mfaRequired:true}
+        Shares the same lockout counter as the web login.
+
+   POST /api/desktop/auth/token
+        body {licenseKey}  -> {token, userId}
+        Used by a licence-activated till that has no user password.
+
+   POST /api/desktop/license/verify
+        body {licenseKey}
+        200 {valid:true, data:{ownerId, ownerName, email, shopName, city,
+                 province, shopAddress, shopPhone, plan, planLabel, status,
+                 salesVolume, lifetime, expiryDate}}
+        403 {valid:false, error, code}  code in
+                 LICENSE_SUSPENDED | SHOP_SUSPENDED | (generic invalid)
+
+   AUTHENTICATED (Authorization: Bearer <jwt>):
+   GET  /api/desktop/products?refresh={bool}     -> [ProductDTO]
+   GET  /api/desktop/products/refresh            -> {success,count,products[]}
+   GET  /api/desktop/products/barcode/{barcode}  -> ProductDTO | 404
+   GET  /api/desktop/shop                        -> {shopName,city,province,
+                                                    address,phone,ownerName}
+   POST /api/desktop/sales                       -> SaleOrderDTO
+   POST /api/desktop/heartbeat                   -> terminal presence
+
+   ProductDTO:      {id, barcode, sku, productName, brand, category,
+                     unitPrice, quantity, reorderLevel, ownerId}
+   SaleRequestDTO:  {totalAmount, paymentMethod, items:[{productId,
+                     productName, quantity, price, barcode}], requestId,
+                     discountAmount, discountReason}
+   SaleOrderDTO:    {id, totalAmount, paymentMethod, ownerId, timestamp,
+                     items:[SaleItemResponseDTO]}
+
+ 7.2 ENDPOINTS USABLE FROM THE DESKTOP WITH THE SAME JWT
+   (JwtFilter authenticates any /api/** carrying a Bearer token, and the
+    principal is SpazahubOwners, so @AuthenticationPrincipal resolves.)
+
+   GET    /api/products                      list (subscription-gated)
+   POST   /api/products                      create (barcode unique per shop,
+                                             auto-SKU, plan product cap)
+   GET    /api/products/{id}
+   PUT    /api/products/{id}
+   DELETE /api/products/{id}
+   POST   /api/sales                         web till sale (same SaleService)
+   GET    /api/sales?...
+   GET    /api/sales/summary
+   GET    /api/sales/reports/profit
+   GET    /api/sales/reports/export          CSV
+   GET/POST /api/stock-takes/**              stock-take sessions
+   GET    /reports, /reports/pdf, /reports/csv, /reports/vat/csv, ...
+
+ 7.3 BEHAVIOUR THAT MATTERS FOR THE CONVERSION
+   * SaleService.recordSale() RECOMPUTES the total server-side from shelf
+     prices. A client-sent totalAmount is not trusted. Good for correctness;
+     it means the desktop cannot apply its own pricing rules without the hub
+     learning about them.
+   * requestId is an idempotency key, unique per (owner, request_id). A retried
+     POST returns the original sale instead of double-charging. This directly
+     replaces the broken Kafka duplication described in 5.5.
+   * Stock is deducted on the server, inside one @Transactional method. The
+     desktop no longer needs to do it - and must not do it twice.
+   * Every desktop call is gated by SubscriptionPlanService.requireDesktopAccess
+     -> Feature.DESKTOP_POS. A shop whose plan lacks it gets 403.
+   * /api/products additionally requires an ACTIVE SUBSCRIPTION
+     (requireActiveSubscription) and enforces a per-plan product cap.
+   * JWT: HS256, subject = email, claim userId, default TTL 24h.
+   * /api/desktop/** requires authentication (SecurityConfig); only
+     /api/desktop/auth/** and /api/desktop/license/** are open, and JwtFilter
+     skips token parsing for those same prefixes.
+
+ 7.4 HUB DATA MODEL (Flyway V1-V19)
+   users, shop_information, shop_subscriptions, subscription_payments,
+   license, license_orders, license_entitlement, password_reset_token,
+   products, sale_orders, sale_items, inventory_adjustments,
+   stock_takes, stock_take_items, stock_take_counts, stock_take_attempts,
+   stock_take_adjustments, invoices, invoice_lines, payment_intents,
+   payment_webhook_events, desktop_terminals, admin_audit_logs,
+   byok_credentials, byok_audits, user_mfa, mfa_recovery_codes,
+   payfast_lifecycle_events, blog_posts
+
+   Crucially ABSENT: ingredients, recipes, order status/lifecycle,
+   customer name on a sale, equipment/expense register, generic document store.
+
+
+--------------------------------------------------------------------------------
+ 8. GAP ANALYSIS - feature by feature
+--------------------------------------------------------------------------------
+
+ LEGEND   OK      = hub already does it, drop-in
+          MAP     = hub has an equivalent, needs field mapping
+          ADD     = must be added to the hub (migration + endpoint)
+          LOCAL   = legitimately stays in the desktop app
+          RETIRE  = delete it
+
+ Feature                  Verdict  Notes
+ -----------------------  -------  ---------------------------------------------
+ User login (password)    MAP      Sekati: username OR email + role.
+                                  Hub:    email only, role from account_role.
+                                  Need a username->email step, and a role map
+                                  (admin/manager/cashier/staff -> OWNER/STAFF).
+ Password hashing         OK       Both use BCrypt. Hub uses Spring
+                                  PasswordEncoder; existing $2a/$2b hashes verify.
+ Account lockout          OK       Hub has failed_attempts/is_locked and the
+                                  same 5-attempt idea via AuthService.
+ Login audit              ADD      Hub's admin_audit_logs is admin-action shaped.
+                                  Sekati's login_audit has no hub equivalent.
+ Products CRUD            MAP      See schema map (section 9). Missing on hub:
+                                  description, image.
+ Barcode / SKU            ADD      Hub products require barcode NOT NULL and
+                                  SKU/unit price as the identity of a product.
+                                  Restaurant dishes have no barcode. Either
+                                  synthesise one or add a nullable-barcode path.
+ Categories               OK       Both have a free-text category.
+ Ingredients              ADD      No hub table at all.
+ Recipes (dish -> stock)  ADD      No hub table at all. This is the core
+                                  restaurant behaviour.
+ Stock deduction by sale  ADD      Hub deducts PRODUCT.quantity; Sekati deducts
+                                  INGREDIENTS via recipe. Different model.
+ Low-stock / reorder      MAP      Hub has reorder_level + stock-take insights.
+                                  Could be re-pointed at ingredients once they
+                                  exist on the hub.
+ Checkout / sale record   MAP      Fields map; but hub has no customer_name,
+                                  no order_status, no item_count, and it
+                                  recomputes totals server-side.
+ Payment record           MAP      Hub folds payment_method into the sale.
+                                  Sekati's separate payments table + status
+                                  ('Completed') has no hub column.
+ Order lifecycle          ADD      Preparing -> Completed -> (Cancelled) does
+                                  not exist in the hub. sale_orders has only
+                                  refunded_at/refund_reason.
+ Dashboard revenue        MAP      /api/sales/summary + /reports/profit cover
+                                  the numbers; the chart widgets stay LOCAL.
+ Payment breakdown        MAP      /reports/csv, /reports/discounts/csv etc.
+                                  Replace PaymentChartService SQL with API.
+ Business records         ADD      equipmentcost has no hub equivalent.
+ PDF/document store       ADD      Hub has invoice tables for LICENCE invoices,
+                                  not a generic BLOB document store.
+ Receipt printing         LOCAL    Stays in the app (java.awt.print).
+ Look and feel / charts   LOCAL    Stays.
+ Kafka pipeline           RETIRE   Replaced by HTTPS calls to the hub. Removes
+                                  ~40 jars and 4 CVEs.
+ Direct JDBC to MySQL     RETIRE   Replaced by the hub API. Credentials leave
+                                  the desktop entirely.
+ Auto-seeded demo data    RETIRE   POS.java seeding ingredients/recipes/products
+                                  on every launch must not touch production
+                                  data. Move to a dev-only profile.
+
+
+--------------------------------------------------------------------------------
+ 9. SCHEMA MAPPING  (Sekati MySQL -> Hub MySQL)
+--------------------------------------------------------------------------------
+
+ products
+   Sekati                                  Hub
+   product_id        INT PK      ->        id                BIGINT PK
+   product_name      VARCHAR     ->        product_name      VARCHAR NOT NULL
+   product_price     DOUBLE      ->        unit_price        DOUBLE NOT NULL
+   product_description VARCHAR   ->        (none)            ** ADD COLUMN **
+   product_category  VARCHAR     ->        category          VARCHAR
+   image_path        VARCHAR     ->        (none)            ** ADD COLUMN **
+   is_active         BOOLEAN     ->        (none, hard delete) ** soft-delete
+                                            flag needed for parity **
+   (none)                        <-        barcode           VARCHAR NOT NULL
+                                            UNIQUE(owner_id,barcode)
+   (none)                        <-        sku, brand, quantity, reorder_level,
+                                            cost_price
+   MIGRATION: generate a synthetic barcode per existing product (e.g.
+   "SKF-" || product_id) OR add a nullable barcode. Decide consciously - the
+   hub's desktop barcode lookup assumes one exists.
+
+ product_recipes + ingredients
+   No hub target. Requires (illustrative, NOT yet in the repo):
+     ingredients(id, owner_id, name, unit, current_stock, reorder_level,
+                 unit_cost, category)
+     product_recipes(product_id, ingredient_id, quantity)
+   plus a service that deducts ingredient stock on sale - which means the HUB
+   must own the checkout transaction, not the till.
+
+ orders / order_items / payments
+   Sekati                                  Hub
+   order_number      VARCHAR PK  ->        id BIGINT PK
+                                            request_id VARCHAR(64)  (idempotency)
+   customer_name     VARCHAR     ->        (none)            ** ADD COLUMN **
+   order_time/date   VARCHAR     ->        timestamp         DATETIME(6)  OK
+   total_amount      DOUBLE      ->        total_amount      DECIMAL(38,2) OK
+   order_status      VARCHAR     ->        (none)            ** ADD COLUMN **
+   item_count        INT         ->        (derivable from items)
+   order_items.*     ->                    sale_items (product_id, product_name,
+                                           barcode, quantity, price_at_sale,
+                                           cost_at_sale)
+   order_items.subtotal          ->        (derivable)
+   order_items.product_description ->      (none)            ** ADD COLUMN? **
+   payments.payment_method ->              sale_orders.payment_method   OK
+   payments.amount           ->            sale_orders.total_amount     OK
+   payments.status           ->            (none)            ** fold in or ADD **
+   payments.timestamp        ->            sale_orders.timestamp        OK
+
+ users
+   Sekati                                  Hub
+   user_id           INT PK      ->        id BIGINT PK
+   username          VARCHAR     ->        (none)  -> use email as the login id
+   email             VARCHAR     ->        email UNIQUE NOT NULL
+   password_hash     VARCHAR     ->        password (BCrypt)
+   first_name/last_name          ->        first_name / last_name  OK
+   role              VARCHAR     ->        account_role ('OWNER' | staff roles)
+   employee_id                   ->        (none)
+   is_active                     ->        is_active
+   failed_login_attempts         ->        failed_attempts
+   account_locked_until          ->        is_locked (boolean, no timestamp)
+   last_login                    ->        last_login
+   MIGRATION: map admin/manager -> OWNER, cashier/staff -> STAFF, and set
+   account_owner_id for staff so they resolve to the shop that owns the books.
+
+ equipmentcost      ->  no target. ADD a hub table, or keep locally.
+ documents          ->  no target (hub's invoices are licence/hardware
+                        documents with structured lines, not arbitrary BLOBs).
+
+
+--------------------------------------------------------------------------------
+ 10. TARGET ARCHITECTURE
+--------------------------------------------------------------------------------
+
+  +------------------ Desktop (SekatiFoodService, Maven) -------------------+
+  |  Swing UI (unchanged)                                                   |
+  |                                                                         |
+  |  HubApiClient            <- NEW. one class, java.net.http.HttpClient     |
+  |    login / license / products / sale / heartbeat / shop                 |
+  |                                                                         |
+  |  LocalStore (H2 or SQLite, file-based)                <- NEW            |
+  |    product cache, pending_sales outbox, terminal_id                     |
+  |                                                                         |
+  |  Receipt printing, charts, look-and-feel   (unchanged, LOCAL)           |
+  +---------------------------------+---------------------------------------+
+                                    |  HTTPS  Authorization: Bearer <jwt>
+                                    v
+  +------------------ Hub (com.spazahub:hub, Spring Boot) ------------------+
+  |  /api/desktop/auth/login      -> JWT                                    |
+  |  /api/desktop/license/verify  -> licence + plan + shop details          |
+  |  /api/desktop/products*       -> catalogue (+ barcode lookup)           |
+  |  /api/desktop/sales           -> SaleService: price, stock, idempotency |
+  |  /api/desktop/heartbeat       -> terminal presence + pendingQueue       |
+  |                                                                         |
+  |  NEW (phase 2): /api/desktop/ingredients, /recipes, order status,        |
+  |                 customer name                                           |
+  +---------------------------------+---------------------------------------+
+                                    v
+                               MySQL (hub)
+
+ WHY AN OUTBOX
+ A till must keep selling when the internet drops. The flow becomes:
+   checkout -> write sale to local outbox (status=PENDING, client uuid)
+            -> try POST /api/desktop/sales with that uuid as requestId
+            -> 200: mark SYNCED and print
+            -> network error: leave PENDING, print, retry on a timer
+            -> on reconnect: replay the outbox (safe, because requestId is
+               idempotent server-side)
+   and POST /api/desktop/heartbeat {terminalId, appVersion, pendingQueue} so the
+   shop owner can see a till that is behind. The hub already stores exactly that
+   in desktop_terminals (V19). This is why the backend was built that way.
+
+
+--------------------------------------------------------------------------------
+ 11. CODE CHANGE PLAN
+--------------------------------------------------------------------------------
+
+ 11.1 BUILD (Phase 0) - no functional change
+   NEW   pom.xml                                   (section 12)
+   MOVE  src/**/*.java            -> src/main/java/
+   MOVE  src/icons                -> src/main/resources/icons
+         src/logos                -> src/main/resources/logos
+         src/ProductImages        -> src/main/resources/ProductImages
+         src/Placeholders         -> src/main/resources/Placeholders
+         src/properties           -> src/main/resources/properties
+   DROP  src/**/*.form (25 files) - NetBeans form metadata, not resources
+   DELETE build.xml, nbproject/
+   DELETE all 132 jars from the project root (Maven resolves them)
+   DELETE target/ from git tracking; add .gitignore entries
+   FIX   Forms/PaymentDialogue.java: delete lines 7-8
+         (import com.kitfox.svg.SVGDiagram / SVGUniverse - unused)
+   ADD   com.github.kwhat:jnativehook:2.2.2 to pom
+   ADD   .gitignore: target/, *.iml, .idea/, out/
+
+ 11.2 CODE HYGIENE (do during Phase 0, they are free)
+   * utils/PasswordHasher.java declares `package Utils;` while living in
+     src/utils/. Java treats utils and Utils as DIFFERENT packages. Rename the
+     package to `utils` (or move the file to src/main/java/Utils/).
+   * utils/BCrypt.java declares `package org.mindrot.jbcrypt;` but lives in
+     src/utils/. javac tolerates it; Maven will too, but it is confusing.
+     Either move it to src/main/java/org/mindrot/jbcrypt/ or delete it and
+     depend on org.mindrot:jbcrypt:0.4.
+   * Capitalised package names (Forms, Models, Database, services, utils) work
+     but are non-standard. Renaming is optional and should be a SEPARATE commit
+     so the Maven change stays reviewable.
+   * Delete the dead svg imports (above) and the unused jars' usages: nothing
+     else references Jersey, Jetty, Jackson or Scala.
+
+ 11.3 HUB INTEGRATION (Phase 1)
+   NEW  api/HubApiClient.java        java.net.http.HttpClient wrapper
+        api/HubException.java        carries status + {error} body
+        api/dto/...                  LoginResponse, LicenceData, ProductDto,
+                                     SaleRequest, SaleResponse
+        api/TokenStore.java          in-memory + optional OS keychain
+        api/HubConfig.java           base URL, terminal id, timeouts
+        api/OfflineQueue.java        outbox table + retry worker
+        config/app.properties        hub.base-url, hub.timeout-ms
+   MOD  Forms/Login.java            AuthService.authenticate -> HubApiClient.login
+   MOD  services/AuthService.java   keep BCrypt for offline re-auth, but the
+                                    primary path is the hub; or delete
+   MOD  services/ProductDAO.java    -> HubApiClient.getProducts(),
+                                    getByBarcode(); keep the local cache read
+   MOD  SwingItem/Cart.java         replace processTransactionInBackground with
+                                    outbox write + POST /api/desktop/sales
+   MOD  MainSystem/POS.java         remove startKafkaConsumer() and the demo
+                                    seeding (or gate behind a dev flag)
+   RET  Database/KafkaConfig.java, OrderKafkaProducer.java,
+        OrderKafkaConsumer.java
+   RET  services/OrderDAO.java direct-JDBC paths (keep read-only cache queries
+        if the offline dashboard needs them)
+   MOD  Forms/Dashboard.java, Forms/Order.java
+                                    read from the local cache or /api/sales
+   ADD  a heartbeat timer            every 60s -> /api/desktop/heartbeat
+
+ 11.4 HUB-SIDE CHANGES (Phase 2) - a new flyway migration + controller
+   V20__restaurant_extensions.sql
+     ALTER TABLE products      ADD COLUMN description VARCHAR(1000) NULL,
+                               ADD COLUMN image_path  VARCHAR(512)  NULL,
+                               ADD COLUMN active      TINYINT(1) NOT NULL DEFAULT 1,
+                               MODIFY COLUMN barcode VARCHAR(255) NULL;
+     ALTER TABLE sale_orders   ADD COLUMN customer_name VARCHAR(200) NULL,
+                               ADD COLUMN order_status  VARCHAR(16) NOT NULL
+                                 DEFAULT 'COMPLETED',
+                               ADD COLUMN item_count    INT NULL;
+     CREATE TABLE ingredients(...)  /  product_recipes(...)
+   New endpoints under /api/desktop: ingredients CRUD, recipes CRUD,
+   PATCH /sales/{id}/status, and SaleService must learn to deduct INGREDIENTS
+   through the recipe instead of (or in addition to) product quantity.
+   NOTE the barcode constraint change is a real schema decision:
+   UNIQUE(owner_id, barcode) must become conditional or the synthetic barcode
+   scheme must be enforced. Do not silently make it nullable without handling
+   the duplicate-NULL semantics in the unique index.
+
+ 11.5 TESTS (there are none today)
+   ADD  src/test/java for: Cart total maths, recipe availability, order number
+        generation (replace random 100-999 with a UUID or a server-assigned id),
+        OutboxQueue replay/idempotency, HubApiClient error mapping.
+   Use JUnit 5 + AssertJ, and WireMock (or the JDK's com.sun.net.httpserver)
+   for the hub client tests so no live server is needed.
+
+
+--------------------------------------------------------------------------------
+ 12. PROPOSED pom.xml  (drop-in for Phase 0)
+--------------------------------------------------------------------------------
+
+ Notes on choices:
+  * Dependencies are only those the source actually imports. That drops the
+    Jersey/Jetty/Jackson/Scala/Kafka-server stack entirely.
+  * Kafka is REMOVED. If you want to keep it for now, add
+    org.apache.kafka:kafka-clients:3.9.2 (3.6.0 has 4 open CVEs).
+  * Versions chosen to clear the CVEs in section 13.
+  * Java 17 to match the current source level. Bumping to 21 is safe later.
+
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>za.co.sekatifoodservice</groupId>
+  <artifactId>sekatifoodservice-pos</artifactId>
+  <version>2.0.0-SNAPSHOT</version>
+  <packaging>jar</packaging>
+  <name>SekatiFoodService POS</name>
+
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+
+    <flatlaf.version>3.4.1</flatlaf.version>
+    <gson.version>2.11.0</gson.version>
+    <hikari.version>5.1.0</hikari.version>
+    <mysql.version>9.1.0</mysql.version>
+    <miglayout.version>5.3.0</miglayout.version>
+    <jnativehook.version>2.2.2</jnativehook.version>
+    <jbcrypt.version>0.4</jbcrypt.version>
+    <reload4j.version>1.2.25</reload4j.version>
+    <slf4j.version>2.0.16</slf4j.version>
+    <junit.version>5.11.3</junit.version>
+  </properties>
+
+  <dependencies>
+    <!-- UI -->
+    <dependency>
+      <groupId>com.formdev</groupId>
+      <artifactId>flatlaf</artifactId>
+      <version>${flatlaf.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>com.formdev</groupId>
+      <artifactId>flatlaf-extras</artifactId>
+      <version>${flatlaf.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>com.miglayout</groupId>
+      <artifactId>miglayout-swing</artifactId>
+      <version>${miglayout.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.jdesktop</groupId>
+      <artifactId>timingframework</artifactId>
+      <version>0.55</version>
+    </dependency>
+    <!-- VERIFY: swing-toast-notifications (raven.toast) coordinate before use.
+         If it is not on Maven Central, install it locally:
+           mvn install:install-file -Dfile=swing-toast-notifications-1.0.2.jar
+             -DgroupId=io.github.dj-raven -DartifactId=swing-toast-notifications
+             -Dversion=1.0.2 -Dpackaging=jar
+    <dependency>
+      <groupId>io.github.dj-raven</groupId>
+      <artifactId>swing-toast-notifications</artifactId>
+      <version>1.0.2</version>
+    </dependency>
+    -->
+
+    <!-- Global hotkeys: this is the dependency that is currently MISSING -->
+    <dependency>
+      <groupId>com.github.kwhat</groupId>
+      <artifactId>jnativehook</artifactId>
+      <version>${jnativehook.version}</version>
+    </dependency>
+
+    <!-- JSON (hub API + Kafka payloads today) -->
+    <dependency>
+      <groupId>com.google.code.gson</groupId>
+      <artifactId>gson</artifactId>
+      <version>${gson.version}</version>
+    </dependency>
+
+    <!-- Password hashing -->
+    <dependency>
+      <groupId>org.mindrot</groupId>
+      <artifactId>jbcrypt</artifactId>
+      <version>${jbcrypt.version}</version>
+    </dependency>
+
+    <!-- Database (local cache / outbox; local MySQL until Phase 2 completes) -->
+    <dependency>
+      <groupId>com.zaxxer</groupId>
+      <artifactId>HikariCP</artifactId>
+      <version>${hikari.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>com.mysql</groupId>
+      <artifactId>mysql-connector-j</artifactId>
+      <version>${mysql.version}</version>
+    </dependency>
+
+    <!-- Logging: source uses org.apache.log4j.*, so keep reload4j for now -->
+    <dependency>
+      <groupId>ch.qos.reload4j</groupId>
+      <artifactId>reload4j</artifactId>
+      <version>${reload4j.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+      <version>${slf4j.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-reload4j</artifactId>
+      <version>2.0.13</version>
+    </dependency>
+
+    <!-- Tests (there are none yet; this makes adding them painless) -->
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <version>${junit.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
+      <version>3.26.3</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <finalName>SekatiFoodService</finalName>
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+        <excludes>
+          <!-- NetBeans form metadata is not a runtime resource -->
+          <exclude>**/*.form</exclude>
+        </excludes>
+      </resource>
+    </resources>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
+      </plugin>
+
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.5.2</version>
+      </plugin>
+
+      <!-- Single runnable fat jar, same shape as dist/SekatiFoodService.jar -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-shade-plugin</artifactId>
+        <version>3.6.0</version>
+        <executions>
+          <execution>
+            <phase>package</phase>
+            <goals><goal>shade</goal></goals>
+            <configuration>
+              <createDependencyReducedPom>false</createDependencyReducedPom>
+              <transformers>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                  <mainClass>Main.Main</mainClass>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+              </transformers>
+              <filters>
+                <filter>
+                  <artifact>*:*</artifact>
+                  <excludes>
+                    <exclude>META-INF/*.SF</exclude>
+                    <exclude>META-INF/*.DSA</exclude>
+                    <exclude>META-INF/*.RSA</exclude>
+                  </excludes>
+                </filter>
+              </filters>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>
+
+ VERIFY THESE COORDINATES BEFORE COMMITTING (they are the only ones I could not
+ confirm from the repository alone):
+   org.jdesktop:timingframework:0.55
+   io.github.dj-raven:swing-toast-notifications:1.0.2
+ Everything else is a standard Central artifact.
+
+
+--------------------------------------------------------------------------------
+ 13. DEPENDENCY RECONCILIATION AND CVE FINDINGS
+--------------------------------------------------------------------------------
+
+ 13.1 THE 132 JARS, SORTED
+ USED (12):
+   flatlaf-3.4.1, flatlaf-extras-3.4.1, jsvg-1.4.0 (WRONG LIB - unused),
+   gson-2.4, HikariCP-5.0.1, miglayout-core, miglayout-swing,
+   kafka-clients-3.6.0 (to be removed), reload4j-1.2.25, slf4j-api-1.7.36,
+   mysql-connector-java-8.0.17, TimingFramework-0.55,
+   swing-toast-notifications-1.0.2, swagger-annotations-2.2.8 (transitive)
+
+ MISSING (1):
+   com.github.kwhat:jnativehook  <- the build blocker
+
+ DEAD (the rest, ~118 jars), brought in by three abandoned integrations:
+   * Kafka FULL distribution: kafka_2.13, kafka-server-common, kafka-raft,
+     kafka-metadata, kafka-storage*, kafka-tools*, kafka-streams*,
+     kafka-shell, kafka-group-coordinator, trogdor, zookeeper*, rocksdbjni,
+     scala-library/reflect/collection-compat/java8-compat/logging,
+     netty-*, snappy-java, zstd-jni, lz4-java, pcollections, jline, jopt-simple,
+     argparse4j, metrics-core (x2), caffeine, javassist, reflections
+   * Jersey/Jetty servlet stack: jersey-*, jetty-*, javax.servlet-api,
+     jakarta.ws.rs-api, javax.ws.rs-api, osgi-resource-locator, hk2-*,
+     jakarta.inject, aopalliance-repackaged, jose4j
+   * Jackson: jackson-* (9 jars, incl. jackson-module-scala)
+   * Apache Commons: commons-{beanutils,cli,collections,dbcp2,digester,io,
+     lang3,logging,pool2,validator}
+   * Misc: activation, jakarta.activation-api, jakarta.annotation-api,
+     jakarta.validation-api, jakarta.xml.bind-api, jaxb-api,
+     javax.activation-api, javax.annotation-api, javax.json-api, json,
+     jsr305, checker-qual, error_prone_annotations, audience-annotations,
+     paranamer, maven-artifact, plexus-utils, escpos-coffee (unused),
+     maven wrapper jars
+
+ 13.2 CVEs IN WHAT IS ACTUALLY ON THE CLASSPATH
+ Scanned 18 coordinates (declared versions). 25 findings, 8 packages:
+
+  SEV     ID                PACKAGE / VERSION              FIX
+  HIGH    CVE-2022-25647    gson 2.4                       >= 2.8.9
+  HIGH    CVE-2026-35554    kafka-clients 3.6.0            >= 3.9.2
+  MEDIUM  CVE-2024-31141    kafka-clients 3.6.0            >= 3.7.1
+  MEDIUM  CVE-2025-27817    kafka-clients 3.6.0            >= 3.9.1
+  MEDIUM  CVE-2026-33558    kafka-clients 3.6.0            >= 3.9.2
+  HIGH    CVE-2023-22102    mysql-connector-java 8.0.17    migrate to
+                                                            com.mysql:mysql-connector-j >= 8.2
+  MEDIUM  CVE-2022-21363    mysql-connector-java 8.0.17    >= 8.0.28
+  MEDIUM  CVE-2021-2471     mysql-connector-java 8.0.17    >= 8.0.27
+  HIGH    CVE-2026-54512/13 jackson-databind 2.13.5         >= 2.18.8
+  HIGH    CVE-2026-91776/77 jackson-databind 2.13.5         >= 2.21.7
+  MEDIUM  (+8 more)         jackson-databind 2.13.5         2.18.9 / 3.1.6
+  MEDIUM  CVE-2025-48924    commons-lang3 3.8.1            >= 3.18.0
+  HIGH    CVE-2024-47554    commons-io 2.11.0              >= 2.14.0
+  HIGH    CVE-2025-48734    commons-beanutils 1.9.4        >= 1.11.0
+  HIGH    CVE-2024-13009    jetty-server 9.4.52            >= 9.4.57
+  MEDIUM  CVE-2024-8184     jetty-server 9.4.52            >= 12.0.9
+  MEDIUM  CVE-2026-6790     jetty-server 9.4.52            >= 12.0.35
+
+ WHAT THIS MEANS
+  The only CVEs that matter for the code you actually run are:
+    gson 2.4 (HIGH)        -> bump to 2.11.0
+    mysql-connector 8.0.17 -> bump to com.mysql:mysql-connector-j 9.1.0
+    kafka-clients 3.6.0    -> delete it (or 3.9.2 if you keep Kafka)
+  Every Jackson / Jetty / commons / kafka-server finding disappears the moment
+  the dead jars leave the classpath. That is the cheapest security win in the
+  whole project.
+
+ 13.3 SECRETS
+  * src/properties/database.properties holds a real-looking MySQL username and
+    password, and it is COMMITTED. Rotate it and move to environment variables
+    or a user-scoped config file outside the repo.
+  * Database/KafkaConfig.java hardcodes the broker IP 192.168.18.200:9092.
+  * Hub side, for awareness: application.properties contains a default for
+    app.jwt.secret (${JWT_SECRET:...}). Any deployment that forgets to set
+    JWT_SECRET silently signs tokens with a value that is in source control.
+    The deploy profile is meant to prevent this; verify it is the one used.
+
+
+--------------------------------------------------------------------------------
+ 14. PHASED PLAN WITH ACCEPTANCE CRITERIA
+--------------------------------------------------------------------------------
+
+ PHASE 0 - BUILD ONLY (no behaviour change)          est. 0.5-1 day
+   1. Delete the two dead svg imports in PaymentDialogue.java.
+   2. Move sources/resources as in 11.1; add pom.xml; delete build.xml,
+      nbproject/, and the 132 jars.
+   3. Fix the `Utils` -> `utils` package mismatch.
+   ACCEPT: `mvn -q clean package` produces target/SekatiFoodService.jar, and
+           `java -jar target/SekatiFoodService.jar` shows the login window.
+   ACCEPT: `git diff` contains no changes to .java logic beyond the two import
+           lines and the package line.
+
+ PHASE 1 - HUB AUTH + CATALOGUE                         est. 2-4 days
+   1. Add HubApiClient + DTOs + config.
+   2. Login goes to POST /api/desktop/auth/login; store the JWT in memory.
+   3. Products come from GET /api/desktop/products, cached in LocalStore.
+      Barcode/hotkey lookup uses /products/barcode/{barcode}.
+   4. Add the 60s heartbeat with pendingQueue.
+   ACCEPT: a real hub account can sign in on the till; a product added in the
+           hub web UI appears on the till after refresh; wrong password shows
+           the hub's error; a shop whose plan lacks DESKTOP_POS is refused with
+           the hub's message.
+   ACCEPT: pulling the network cable leaves the app usable on cached data.
+
+ PHASE 2 - HUB CHECKOUT                                 est. 3-5 days
+   1. Replace Cart's JDBC transaction with: outbox write -> POST
+      /api/desktop/sales (requestId = outbox uuid).
+   2. Delete Kafka producer/consumer and their callers.
+   3. Delete the OrderDAO write paths; keep/port read paths behind the cache.
+   ACCEPT: a sale appears exactly once in the hub (verify the row count, and
+           verify that replaying the same requestId does not create a second
+           sale or deduct stock twice).
+   ACCEPT: with the hub down, sales queue locally, print receipts, and flush
+           when it returns; heartbeat shows pendingQueue > 0 in between.
+   ACCEPT: no Kafka classes remain (`grep -r kafka src/` is empty).
+
+ PHASE 3 - RESTAURANT FEATURES ON THE HUB               est. 1-2 weeks
+   1. Flyway V20 (section 11.4) + hub endpoints for ingredients, recipes,
+      order status, customer name.
+   2. Move ingredient deduction into the hub's SaleService.
+   3. Port BusinessRecords and documents (or descope explicitly).
+   ACCEPT: `mvn -Pdeploy clean package` on the hub plus a real sale proves
+           ingredient stock decreased by recipe x quantity, in the same
+           transaction as the sale.
+   ACCEPT: order status transitions survive an app restart and are visible in
+           the hub.
+
+ PHASE 4 - REMOVE THE OLD WORLD                          est. 1 day
+   Drop the local MySQL dependency, database.properties, and the last direct
+   JDBC code. Rotate every credential that was ever in the repo.
+   ACCEPT: the desktop app has no MySQL driver on its classpath and cannot
+           connect to the hub database even if it wanted to.
+
+
+--------------------------------------------------------------------------------
+ 15. RISKS AND THINGS THAT WILL BITE
+--------------------------------------------------------------------------------
+
+ 1. THE BUILD IS ALREADY BROKEN. Do not assume the current jar represents the
+    current source. Confirm with stakeholders which version is deployed at the
+    restaurant before changing anything.
+
+ 2. HUB PRODUCT MODEL DOES NOT FIT DISHES. barcode NOT NULL + UNIQUE(owner,
+    barcode) is a retail assumption. Decide: synthetic barcodes, or a schema
+    change. Do not paper over it in the client.
+
+ 3. SERVER-SIDE PRICING. SaleService recomputes totals from shelf prices and
+    ignores the client total. Any restaurant pricing (combo deals, table
+    service, tips, split bills) must move into the hub or the totals will
+    silently disagree with the till.
+
+ 4. STOCK ONCE, AND ONLY ONCE. Today the till deducts ingredients and would
+    also let the hub deduct product quantity. Pick one owner of stock. Doing
+    both produces negative inventory that nobody can explain.
+
+ 5. NO ORDER LIFECYCLE ON THE HUB. "Preparing" is the entire point of a
+    restaurant flow. Without order_status, dashboards cannot distinguish a
+    completed sale from an open ticket, and revenue will include unfinished
+    orders.
+
+ 6. LICENSING GATE. Every desktop call requires Feature.DESKTOP_POS. If the
+    restaurant's shop is not on a plan that includes it, the till is dead on
+    arrival. Verify the plan before the integration demo, not during it.
+
+ 7. TENANT SAFETY. Never let the desktop choose owner_id, and never query the
+    hub DB directly. All hub controllers derive the owner from the JWT.
+
+ 8. OFFLINE IS NOT OPTIONAL for a POS. A restaurant cannot stop taking orders
+    because the wifi blipped. The outbox is a requirement, not a nicety.
+
+ 9. JAVA VERSION. Source is 17, hub is 21. Keep the client on 17 unless you
+    also control the JRE installed on the tills.
+
+ 10. PACKAGE NAMES ARE CAPITALISED AND ONE IS MISMATCHED (`Utils` vs `utils`).
+     Any refactor here touches every file; do it as its own commit or not at
+     all.
+
+ 11. NO TESTS, NO REGRESSION NET. Phase 0 is the moment to add the handful of
+     unit tests in 11.5, while the behaviour is still easy to pin down.
+
+ 12. DB CREDENTIALS IN GIT. Rotate, and purge history if the repo is shared.
+
+
+--------------------------------------------------------------------------------
+ 16. OPEN DECISIONS (answer these before Phase 2 starts)
+--------------------------------------------------------------------------------
+
+ Q1. Does the restaurant actually need barcodes? If dishes are chosen from
+     tiles, either synthesise barcodes (SKU-style) or add a nullable-barcode
+     path to the hub.
+ Q2. Single shop per owner, or will one owner run several restaurants? The hub
+     keys everything to owner_id; multiple shops per owner would need a new
+     scoping column.
+ Q3. Should ingredient/recipe data live on the hub (multi-till, central
+     purchasing) or stay local per till? This decides whether V20 is worth it.
+ Q4. Are staff logins required on the till, or is one owner login enough? The
+     hub supports staff accounts (account_owner_id) but there is no per-role
+     authorisation on /api/desktop/**.
+ Q5. What happens to the restaurant's existing MySQL data - migrate it into the
+     hub, or start clean? If migrating: products need barcodes, users need
+     emails, and orders need a status default.
+ Q6. Keep Kafka at all? Recommendation: no. It is a loopback that duplicates
+     every row. If there is a downstream analytics consumer you have not shown
+     me, say so - that is the only reason to keep it.
+
+
+--------------------------------------------------------------------------------
+ 17. WHAT I VERIFIED vs WHAT I INFERRED
+--------------------------------------------------------------------------------
+
+ VERIFIED BY EXECUTION OR READING
+   - 97 source files, 8,450 lines, 25 .form files, 132 jars
+   - javac --release 17 fails with exactly 15 errors from 2 root causes
+   - all remaining sources compile to 158 classes once those are addressed
+   - jsvg-1.4.0.jar contains zero com/kitfox classes
+   - jnativehook is absent from the repo and from project.properties
+   - the 12 used vs ~118 dead jars (by import analysis)
+   - 25 CVEs across 8 packages at the declared versions
+   - hub endpoints, DTO shapes, JWT claims, plan gating, schema tables
+   - Kafka double-write path (producer call in OrderDAO + consumer in POS)
+   - Cart's transaction does not cover OrderDAO's inserts
+
+ INFERRED (confirm against your live database and deployment)
+   - the exact DDL, keys and constraints of SekatiFoodServices (no schema file
+     exists; reconstructed from DAO SQL)
+   - which prebuilt jar is currently deployed at the restaurant
+   - whether any external consumer reads the pos-orders/pos-payments topics
+
+
+--------------------------------------------------------------------------------
+ END OF REPORT
+ Generated from a read-only assessment. No files in either project were
+ modified except this report and one temporary CVE scan artifact, which has
+ been removed.
+================================================================================
