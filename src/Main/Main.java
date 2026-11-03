@@ -1,14 +1,19 @@
 package Main;
 
 import MainSystem.MainSystem;
-import com.formdev.flatlaf.FlatLightLaf;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.swing.SwingUtilities;
-import javax.swing.UIManager;
-import java.sql.SQLException;
+import ui.Theme;
 
-/** Kotahub application entry point. */
+/**
+ * Kotahub application entry point.
+ *
+ * <p>A pure client: everything it shows comes from Hub over the authenticated desktop API, and sales
+ * that cannot reach Hub wait in the local outbox rather than in a database of their own. The legacy
+ * account/admin routes (and the SQL exceptions they threw) were removed with that decision - there is
+ * no local schema left to talk to.
+ */
 public class Main {
     private static final Logger logger = Logger.getLogger(Main.class.getName());
     private static MainSystem app;
@@ -18,15 +23,16 @@ public class Main {
     }
 
     private static void initializeApplication() {
+        // Printed, not logged: this must be visible in a plain terminal, where the default logging
+        // configuration hides INFO.
         try {
-            FlatLightLaf.setup();
-            UIManager.put("Button.arc", 10);
-            UIManager.put("Component.arc", 10);
-            UIManager.put("TextComponent.arc", 5);
-
-        } catch (Exception ex) {
-            logger.log(Level.WARNING, "Could not initialize Kotahub look and feel", ex);
+            System.out.println("Kotahub Hub endpoint: " + api.HubConfig.baseUrl());
+        } catch (RuntimeException ex) {
+            System.out.println("Kotahub Hub endpoint is misconfigured: " + ex.getMessage());
+            logger.log(Level.SEVERE, "Hub endpoint is misconfigured", ex);
         }
+
+        Theme.install();
 
         try {
             app = new MainSystem();
@@ -34,9 +40,9 @@ public class Main {
             logger.info("Kotahub started; an online licence check is required to open the till.");
         } catch (Exception e) {
             logger.log(Level.SEVERE, "Failed to start Kotahub", e);
-            javax.swing.JOptionPane.showMessageDialog(null,
-                    "Failed to start Kotahub: " + e.getMessage(),
-                    "Application Error", javax.swing.JOptionPane.ERROR_MESSAGE);
+            String reason = e.getMessage() == null || e.getMessage().isBlank()
+                    ? e.getClass().getSimpleName() : e.getMessage();
+            System.err.println("Failed to start Kotahub: " + reason);
         }
     }
 
@@ -44,31 +50,9 @@ public class Main {
         return app;
     }
 
-    /** Legacy screen routes are retained as no-op compatibility shims; Kotahub has no admin menu. */
-    public void poSMenu() throws SQLException {
-        legacyRouteDisabled();
-    }
-
-    public void Login() throws SQLException {
-        legacyRouteDisabled();
-    }
-
-    public void Menu() throws SQLException {
-        legacyRouteDisabled();
-    }
-
-    public void Admin() throws SQLException {
-        legacyRouteDisabled();
-    }
-
-    private void legacyRouteDisabled() throws SQLException {
-        throw new SQLException("Legacy administration and account screens are disabled in Kotahub.");
-    }
-
     public static void shutdown() {
         if (app != null) {
             app.dispose();
         }
-        System.exit(0);
     }
 }

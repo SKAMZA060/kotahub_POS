@@ -21,6 +21,7 @@ import api.HubProductRepository;
 import api.HubSession;
 import api.SaleSubmissionService;
 import raven.toast.Notifications;
+import ui.Theme;
 
 /**
  *
@@ -37,18 +38,163 @@ public class POS extends javax.swing.JPanel {
     private final HubProductRepository productRepository;
     private final SaleSubmissionService saleSubmissionService;
     private static POS currentInstance;
+
+    /** Re-checked while the till is open; a lapsed licence must lock it, not wait for a restart. */
+    private static final long LICENCE_CHECK_SECONDS = 300;
+
+    private final Runnable signOffRequest;
+    private final java.util.concurrent.ScheduledExecutorService licenceWatch =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(task -> {
+                Thread thread = new Thread(task, "licence-watch");
+                thread.setDaemon(true);
+                return thread;
+            });
+    private java.awt.CardLayout rootCards;
+    private javax.swing.JPanel rootPanel;
+    private javax.swing.JLabel lockMessage;
+    private boolean locked;
+
     public POS(HubApiClient client, HubSession session, SaleSubmissionService saleSubmissionService) {
+        this(client, session, saleSubmissionService, () -> { });
+    }
+
+    public POS(HubApiClient client, HubSession session, SaleSubmissionService saleSubmissionService,
+            Runnable signOffRequest) {
         this.client = client;
         this.session = session;
+        this.signOffRequest = signOffRequest;
         this.productRepository = new HubProductRepository(client);
         this.saleSubmissionService = saleSubmissionService;
         initComponents();
-  
+        installLicenceLock();
+
         initializeAnimation();
          currentInstance = this;
         SwingUtilities.invokeLater(() -> {
             addData();
         });
+        startLicenceWatch();
+    }
+
+    /**
+     * Wraps the terminal in a card so a licence failure can cover it without destroying it.
+     *
+     * <p>The order on the counter, the open-order list and the outbox all stay alive underneath:
+     * renewing the licence returns the cashier to exactly the screen they left.
+     */
+    private void installLicenceLock() {
+        removeAll();
+        setLayout(new java.awt.BorderLayout());
+        rootCards = new java.awt.CardLayout();
+        rootPanel = new javax.swing.JPanel(rootCards);
+        rootPanel.add(bg, "till");
+        rootPanel.add(buildLockCard(), "locked");
+        add(rootPanel, java.awt.BorderLayout.CENTER);
+    }
+
+    private javax.swing.JPanel buildLockCard() {
+        javax.swing.JPanel card = Theme.card();
+        card.setLayout(new java.awt.GridBagLayout());
+        javax.swing.JPanel stack = new javax.swing.JPanel();
+        stack.setOpaque(false);
+        stack.setLayout(new javax.swing.BoxLayout(stack, javax.swing.BoxLayout.Y_AXIS));
+
+        javax.swing.JLabel title = Theme.title("Licence inactive", 22f);
+        title.setAlignmentX(java.awt.Component.CENTER_ALIGNMENT);
+        lockMessage = new javax.swing.JLabel();
+        lockMessage.setFont(Theme.body(13));
+        lockMessage.setForeground(Theme.MUTED);
+        lockMessage.setAlignmentX(java.awt.Component.CENTER_ALIGNMENT);
+        lockMessage.setHorizontalAlignment(javax.swing.SwingConstants.CENTER);
+
+        javax.swing.JButton retry = Theme.primary("Check licence again");
+        retry.setAlignmentX(java.awt.Component.CENTER_ALIGNMENT);
+        retry.addActionListener(e -> retryLicence());
+        javax.swing.JButton signOff = Theme.secondary("Use a different licence");
+        signOff.setAlignmentX(java.awt.Component.CENTER_ALIGNMENT);
+        signOff.addActionListener(e -> signOffRequest.run());
+
+        stack.add(title);
+        stack.add(javax.swing.Box.createRigidArea(new Dimension(0, 8)));
+        stack.add(lockMessage);
+        stack.add(javax.swing.Box.createRigidArea(new Dimension(0, 18)));
+        stack.add(retry);
+        stack.add(javax.swing.Box.createRigidArea(new Dimension(0, 8)));
+        stack.add(signOff);
+        card.add(stack);
+        return card;
+    }
+
+    private void startLicenceWatch() {
+        licenceWatch.scheduleWithFixedDelay(this::checkLicenceQuietly,
+                LICENCE_CHECK_SECONDS, LICENCE_CHECK_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    private void checkLicenceQuietly() {
+        if (locked) {
+            return;
+        }
+        try {
+            client.verifyLicense(session.getLicenseKey());
+        } catch (api.HubApiException e) {
+            if (e.getStatusCode() == 401 || e.getStatusCode() == 403) {
+                SwingUtilities.invokeLater(() -> lock(e.getMessage()));
+            }
+            // Any other failure is transport: the outbox keeps working and the next check retries.
+        }
+    }
+
+    /** Covers the till, keeping every piece of its state, until the licence checks out again. */
+    private void lock(String reason) {
+        if (locked) {
+            return;
+        }
+        locked = true;
+        lockMessage.setText("<html><div style='text-align:center;width:380px'>"
+                + "This terminal's licence is no longer active, so selling is paused.<br><br>"
+                + "Your open orders and the order on the counter are safe. Renew in Hub, then check "
+                + "again to continue where you left off."
+                + (reason == null || reason.isBlank() ? "" : "<br><br><i>" + reason + "</i>")
+                + "</div></html>");
+        rootCards.show(rootPanel, "locked");
+        raven.toast.Notifications.getInstance().show(raven.toast.Notifications.Type.WARNING,
+                raven.toast.Notifications.Location.TOP_CENTER,
+                "Licence is no longer active. Selling is paused.");
+    }
+
+    private void retryLicence() {
+        new javax.swing.SwingWorker<Boolean, Void>() {
+            @Override
+            protected Boolean doInBackground() {
+                try {
+                    client.verifyLicense(session.getLicenseKey());
+                    return true;
+                } catch (api.HubApiException e) {
+                    return false;
+                }
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    if (Boolean.TRUE.equals(get())) {
+                        locked = false;
+                        rootCards.show(rootPanel, "till");
+                        raven.toast.Notifications.getInstance().show(
+                                raven.toast.Notifications.Type.SUCCESS,
+                                raven.toast.Notifications.Location.TOP_CENTER,
+                                "Licence active again. Carrying on where you left off.");
+                    } else {
+                        raven.toast.Notifications.getInstance().show(
+                                raven.toast.Notifications.Type.ERROR,
+                                raven.toast.Notifications.Location.TOP_CENTER,
+                                "The licence is still not active in Hub.");
+                    }
+                } catch (Exception e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }.execute();
     }
     
      
@@ -80,6 +226,8 @@ public class POS extends javax.swing.JPanel {
         animator.setAcceleration(.5f);
         animator.setDeceleration(.5f);
         
+        header1.configure(session.getShopProfile());
+        header1.onSignOff(signOffRequest);
         home = new PoSMain(client, session, saleSubmissionService);
         home.setOnItemClick(this::handleItemClick); 
         
@@ -125,12 +273,14 @@ public class POS extends javax.swing.JPanel {
                     }
                     home.revalidate();
                     home.repaint();
+                    home.refreshEmptyState();
                 } catch (Exception e) {
                     Throwable cause = e.getCause() == null ? e : e.getCause();
                     Notifications.getInstance().show(
                             Notifications.Type.ERROR,
                             Notifications.Location.TOP_CENTER,
                             "Could not load the Hub catalogue: " + cause.getMessage());
+                    home.refreshEmptyState();
                 }
             }
         }.execute();
@@ -159,6 +309,7 @@ private Point getLocationOf(Component com) {
 }
 
     public void cleanup() {
+        licenceWatch.shutdownNow();
         saleSubmissionService.close();
         currentInstance = null;
     }
@@ -172,44 +323,13 @@ private Point getLocationOf(Component com) {
         mainPanel = new SwingComponents.MainPanel();
         header1 = new Forms.Header();
 
-        bg.setBackground(new java.awt.Color(255, 255, 255));
+        bg.setBackground(Theme.SURFACE);
+        bg.setLayout(new java.awt.BorderLayout());
+        bg.add(header1, java.awt.BorderLayout.NORTH);
+        bg.add(mainPanel, java.awt.BorderLayout.CENTER);
 
-        javax.swing.GroupLayout mainPanelLayout = new javax.swing.GroupLayout(mainPanel);
-        mainPanel.setLayout(mainPanelLayout);
-        mainPanelLayout.setHorizontalGroup(
-            mainPanelLayout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGap(0, 0, Short.MAX_VALUE)
-        );
-        mainPanelLayout.setVerticalGroup(
-            mainPanelLayout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGap(0, 476, Short.MAX_VALUE)
-        );
-
-        javax.swing.GroupLayout bgLayout = new javax.swing.GroupLayout(bg);
-        bg.setLayout(bgLayout);
-        bgLayout.setHorizontalGroup(
-            bgLayout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addComponent(mainPanel, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
-            .addComponent(header1, javax.swing.GroupLayout.DEFAULT_SIZE, 1101, Short.MAX_VALUE)
-        );
-        bgLayout.setVerticalGroup(
-            bgLayout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGroup(javax.swing.GroupLayout.Alignment.TRAILING, bgLayout.createSequentialGroup()
-                .addComponent(header1, javax.swing.GroupLayout.PREFERRED_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.PREFERRED_SIZE)
-                .addGap(0, 0, Short.MAX_VALUE)
-                .addComponent(mainPanel, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE))
-        );
-
-        javax.swing.GroupLayout layout = new javax.swing.GroupLayout(this);
-        this.setLayout(layout);
-        layout.setHorizontalGroup(
-            layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addComponent(bg, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
-        );
-        layout.setVerticalGroup(
-            layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addComponent(bg, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
-        );
+        setLayout(new java.awt.BorderLayout());
+        add(bg, java.awt.BorderLayout.CENTER);
     }// </editor-fold>//GEN-END:initComponents
      /**
      * This method is called from within the constructor to initialize the form.

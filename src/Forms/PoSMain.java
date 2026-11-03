@@ -11,12 +11,16 @@ import SwingItem.Item;
 import api.HubApiClient;
 import api.HubSession;
 import api.SaleSubmissionService;
+import java.awt.BorderLayout;
 import java.awt.Component;
+import java.awt.Dimension;
 import java.awt.Point;
-import java.sql.SQLException;
 import java.util.function.Consumer;
 import javax.swing.BorderFactory;
 import javax.swing.JComponent;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import ui.Theme;
 
 
 
@@ -35,19 +39,94 @@ public class PoSMain extends javax.swing.JPanel{
      private final Cart cartReference; // This should reference the actual cart component
   
      
+    /** Shown in place of the grid when Hub returns no sellable items, instead of a blank void. */
+    private java.awt.CardLayout productsCards;
+
+    private final JLabel emptyProducts = new JLabel(
+            "<html><div style='text-align:center;'>No items on this terminal yet.<br>"
+            + "Add them to your Hub catalogue and they appear here.</div></html>");
+
     public PoSMain(HubApiClient client, HubSession session,
             SaleSubmissionService saleSubmissionService) {
         initComponents();
         scroll.setVerticalScrollBar(new ScrollBar());
-         removeScrollPaneBorders();
-         cart1.initializeRuntime(client, session, saleSubmissionService);
-         cart1.setOrderPanel(orderPanel1);
-         orderPanel1.initializeRuntime(client, session);
-      this.cartReference = cart1;
+        removeScrollPaneBorders();
+        cart1.initializeRuntime(client, session, saleSubmissionService);
+        cart1.setOrderPanel(orderPanel1);
+        orderPanel1.initializeRuntime(client, session);
+        this.cartReference = cart1;
+        buildLayout();
     }
-    
-    
-public void setOnItemClick(Consumer<Product> onItemClick) {
+
+    /**
+     * Three cards - orders, products, cart - on a padded surface.
+     *
+     * <p>The generated form pinned a 274px panel with a stray separator and a text pane to the left
+     * of the product grid, leaving most of the screen empty and pushing the cart's buttons out of the
+     * window. A BorderLayout makes the middle column take the remaining space at any window size.
+     */
+    private void buildLayout() {
+        removeAll();
+        setLayout(new BorderLayout(14, 0));
+        setBackground(Theme.SURFACE);
+        setBorder(BorderFactory.createEmptyBorder(14, 16, 16, 16));
+
+        JPanel ordersCard = Theme.card();
+        ordersCard.setLayout(new BorderLayout());
+        ordersCard.setPreferredSize(new Dimension(300, 0));
+        orderPanel1.setOpaque(false);
+        ordersCard.add(orderPanel1, BorderLayout.CENTER);
+
+        JPanel productsCard = Theme.card();
+        productsCard.setLayout(new BorderLayout(0, 10));
+        productsCard.setBorder(BorderFactory.createEmptyBorder(14, 16, 14, 16));
+        JPanel productsHeader = new JPanel(new BorderLayout());
+        productsHeader.setOpaque(false);
+        productsHeader.add(Theme.sectionLabel("Products"), BorderLayout.WEST);
+        productsHeader.add(Theme.muted("Tap an item to add it to the order", 11), BorderLayout.EAST);
+        productsCard.add(productsHeader, BorderLayout.NORTH);
+
+        emptyProducts.setHorizontalAlignment(javax.swing.SwingConstants.CENTER);
+        emptyProducts.setForeground(Theme.MUTED);
+        emptyProducts.setFont(Theme.body(13));
+        JPanel emptyState = new JPanel(new java.awt.GridBagLayout());
+        emptyState.setOpaque(false);
+        emptyState.add(emptyProducts);
+
+        // Swapped by card rather than hidden: an empty catalogue should read as a state, with the
+        // hint where the grid would be, not as a caption pinned to the bottom edge.
+        productsCards = new java.awt.CardLayout();
+        JPanel productsBody = new JPanel(productsCards);
+        productsBody.setOpaque(false);
+        productsBody.add(scroll, "grid");
+        productsBody.add(emptyState, "empty");
+        productsCard.add(productsBody, BorderLayout.CENTER);
+        productsCards.show(productsBody, "empty");
+
+        cart1.setPreferredSize(new Dimension(330, 0));
+        cart1.setMinimumSize(new Dimension(320, 0));
+
+        add(ordersCard, BorderLayout.WEST);
+        add(productsCard, BorderLayout.CENTER);
+        add(cart1, BorderLayout.EAST);
+        revalidate();
+    }
+
+    /** Toggles between the product grid and the empty hint after a catalogue load. */
+    public void refreshEmptyState() {
+        if (productsCards == null) {
+            return;
+        }
+        java.awt.Container body = scroll.getParent() == null ? null : scroll.getParent().getParent();
+        if (body == null) {
+            return;
+        }
+        productsCards.show(body, panelItem.getComponentCount() == 0 ? "empty" : "grid");
+        body.revalidate();
+        body.repaint();
+    }
+
+    public void setOnItemClick(Consumer<Product> onItemClick) {
         this.onItemClick = onItemClick;
     }
 
@@ -68,6 +147,7 @@ public void setOnItemClick(Consumer<Product> onItemClick) {
         panelItem.add(item);
         panelItem.repaint();
         panelItem.revalidate();
+        refreshEmptyState();
     }
 
  public void setSelected(Component item) {
@@ -107,14 +187,9 @@ private void removeScrollPaneBorders() {
     }
 }
 
-    @SuppressWarnings("unchecked")
     // <editor-fold defaultstate="collapsed" desc="Generated Code">//GEN-BEGIN:initComponents
     private void initComponents() {
 
-        cmd = new javax.swing.JPanel();
-        panelRound1 = new Swing.PanelRound();
-        jSeparator1 = new javax.swing.JSeparator();
-        txtDescription = new javax.swing.JTextPane();
         scroll = new javax.swing.JScrollPane();
         panelItem = new SwingComponents.PanelItem();
         cart1 = new SwingItem.Cart();
@@ -122,92 +197,19 @@ private void removeScrollPaneBorders() {
 
         setBackground(new java.awt.Color(255, 255, 255));
 
-        cmd.setBackground(new java.awt.Color(255, 255, 255));
-
-        txtDescription.setBorder(null);
-        txtDescription.setFont(new java.awt.Font("sansserif", 1, 14)); // NOI18N
-        txtDescription.setForeground(new java.awt.Color(178, 178, 178));
-        txtDescription.setFocusable(false);
-
-        javax.swing.GroupLayout panelRound1Layout = new javax.swing.GroupLayout(panelRound1);
-        panelRound1.setLayout(panelRound1Layout);
-        panelRound1Layout.setHorizontalGroup(
-            panelRound1Layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGroup(panelRound1Layout.createSequentialGroup()
-                .addComponent(txtDescription, javax.swing.GroupLayout.PREFERRED_SIZE, 280, javax.swing.GroupLayout.PREFERRED_SIZE)
-                .addGap(0, 0, Short.MAX_VALUE))
-            .addGroup(panelRound1Layout.createSequentialGroup()
-                .addContainerGap()
-                .addComponent(jSeparator1)
-                .addContainerGap())
-        );
-        panelRound1Layout.setVerticalGroup(
-            panelRound1Layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGroup(panelRound1Layout.createSequentialGroup()
-                .addGap(253, 253, 253)
-                .addComponent(jSeparator1, javax.swing.GroupLayout.PREFERRED_SIZE, 10, javax.swing.GroupLayout.PREFERRED_SIZE)
-                .addGap(94, 94, 94)
-                .addComponent(txtDescription, javax.swing.GroupLayout.PREFERRED_SIZE, 142, javax.swing.GroupLayout.PREFERRED_SIZE)
-                .addContainerGap(javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE))
-        );
-
         scroll.setBorder(null);
         scroll.setOpaque(false);
         scroll.setViewportView(panelItem);
-
-        javax.swing.GroupLayout cmdLayout = new javax.swing.GroupLayout(cmd);
-        cmd.setLayout(cmdLayout);
-        cmdLayout.setHorizontalGroup(
-            cmdLayout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGroup(cmdLayout.createSequentialGroup()
-                .addGroup(cmdLayout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-                    .addComponent(panelRound1, javax.swing.GroupLayout.PREFERRED_SIZE, 274, javax.swing.GroupLayout.PREFERRED_SIZE)
-                    .addGroup(cmdLayout.createSequentialGroup()
-                        .addContainerGap()
-                        .addComponent(orderPanel1, javax.swing.GroupLayout.PREFERRED_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.PREFERRED_SIZE)))
-                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                .addComponent(scroll, javax.swing.GroupLayout.DEFAULT_SIZE, 507, Short.MAX_VALUE)
-                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                .addComponent(cart1, javax.swing.GroupLayout.PREFERRED_SIZE, 250, javax.swing.GroupLayout.PREFERRED_SIZE))
-        );
-        cmdLayout.setVerticalGroup(
-            cmdLayout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGroup(cmdLayout.createSequentialGroup()
-                .addGroup(cmdLayout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-                    .addComponent(scroll)
-                    .addComponent(cart1, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
-                    .addGroup(cmdLayout.createSequentialGroup()
-                        .addComponent(panelRound1, javax.swing.GroupLayout.PREFERRED_SIZE, 275, javax.swing.GroupLayout.PREFERRED_SIZE)
-                        .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
-                        .addComponent(orderPanel1, javax.swing.GroupLayout.PREFERRED_SIZE, 336, javax.swing.GroupLayout.PREFERRED_SIZE)))
-                .addContainerGap())
-        );
-
-        javax.swing.GroupLayout layout = new javax.swing.GroupLayout(this);
-        this.setLayout(layout);
-        layout.setHorizontalGroup(
-            layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addComponent(cmd, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
-        );
-        layout.setVerticalGroup(
-            layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addComponent(cmd, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
-        );
     }// </editor-fold>//GEN-END:initComponents
   /**
-     * This method is called from within the constructor to initialize the form.
-     * WARNING: Do NOT modify this code. The content of this method is always
-     * regenerated by the Form Editor.
+     * Creates the components. The layout itself is written by hand in {@link #buildLayout()} so the
+     * three columns stay responsive; the NetBeans form is no longer the source of truth for it.
      */
 
     // Variables declaration - do not modify//GEN-BEGIN:variables
     private SwingItem.Cart cart1;
-    private javax.swing.JPanel cmd;
-    private javax.swing.JSeparator jSeparator1;
     private SwingItem.OrderPanel orderPanel1;
     private SwingComponents.PanelItem panelItem;
-    private Swing.PanelRound panelRound1;
     private javax.swing.JScrollPane scroll;
-    private javax.swing.JTextPane txtDescription;
     // End of variables declaration//GEN-END:variables
 }

@@ -1,24 +1,70 @@
 package api;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Properties;
 
-/** Runtime configuration for the Kotahub desktop client. */
+/**
+ * Runtime configuration for the Kotahub desktop client.
+ *
+ * <p>Where the terminal talks to is resolved once, in this order: the {@code kotahub.hub.baseUrl}
+ * system property, the {@code KOTAHUB_HUB_BASE_URL} environment variable, the local config file at
+ * {@code ~/.kotahub/hub.properties}, and finally the production Hub. The config file exists so a
+ * developer can point a built jar at the Hub on their own machine without remembering a flag on
+ * every launch - the property and variable still win, so a one-off override needs no edit.
+ */
 public final class HubConfig {
     private static final String DEFAULT_BASE_URL = "https://myspazapos.co.za";
+    private static final String PROPERTY = "kotahub.hub.baseUrl";
+    private static final String ENVIRONMENT = "KOTAHUB_HUB_BASE_URL";
+    private static final String CONFIG_FILE_NAME = "hub.properties";
 
     private HubConfig() {
     }
 
     public static String baseUrl() {
-        String configured = System.getProperty("kotahub.hub.baseUrl");
+        String configured = System.getProperty(PROPERTY);
         if (configured == null || configured.isBlank()) {
-            configured = System.getenv("KOTAHUB_HUB_BASE_URL");
+            configured = System.getenv(ENVIRONMENT);
+        }
+        if (configured == null || configured.isBlank()) {
+            configured = fromConfigFile();
         }
         if (configured == null || configured.isBlank()) {
             configured = DEFAULT_BASE_URL;
         }
 
         return validateBaseUrl(configured);
+    }
+
+    /** The file read for a default base URL. Override it with {@code -Dkotahub.config=/path}. */
+    public static Path configFile() {
+        String override = System.getProperty("kotahub.config");
+        if (override != null && !override.isBlank()) {
+            return Path.of(override.trim());
+        }
+        return Path.of(System.getProperty("user.home", "."), ".kotahub", CONFIG_FILE_NAME);
+    }
+
+    /** {@code kotahub.hub.baseUrl} from the config file, or null when the file does not say. */
+    private static String fromConfigFile() {
+        Path file = configFile();
+        if (!Files.isReadable(file)) {
+            return null;
+        }
+        Properties properties = new Properties();
+        try (InputStream in = Files.newInputStream(file)) {
+            properties.load(in);
+        } catch (IOException e) {
+            // A broken or unreadable file must not stop the terminal opening: fall through to the
+            // production default, which is the same answer as having no file at all.
+            return null;
+        }
+        String configured = properties.getProperty(PROPERTY);
+        return configured == null || configured.isBlank() ? null : configured.trim();
     }
 
     static String validateBaseUrl(String configured) {

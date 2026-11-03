@@ -41,6 +41,10 @@ public final class HubApiClient {
                 .build();
     }
 
+    public String getBaseUrl() {
+        return baseUrl;
+    }
+
     public HubSession openSession(String licenseKey) throws HubApiException {
         verifyLicense(licenseKey);
         String token = requestLicenseToken(licenseKey);

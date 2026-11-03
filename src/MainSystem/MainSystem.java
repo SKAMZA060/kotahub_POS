@@ -2,30 +2,35 @@ package MainSystem;
 
 import Forms.LicenseGate;
 import api.HubApiClient;
+import api.HubApiException;
 import api.HubSession;
+import api.LicenceStore;
 import api.SaleSubmissionService;
-import java.awt.BorderLayout;
-import java.awt.Color;
 import java.awt.Dimension;
-import java.awt.FlowLayout;
-import java.awt.Font;
 import javax.swing.JFrame;
-import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.SwingWorker;
 import raven.toast.Notifications;
 
-/** Kotahub desktop window: online licence gate followed by the client-side POS terminal. */
+/**
+ * Kotahub desktop window: opens the till straight away on an activated machine, and falls back to
+ * the licence gate only when Hub says the licence is no longer usable.
+ *
+ * <p>The remembered key is a convenience, never an entitlement: every start still asks Hub, so a
+ * lapsed or revoked licence locks the terminal on the next launch - and the key stays on file, so
+ * renewing restores access without retyping or losing the shop's place.
+ */
 public class MainSystem extends JFrame {
     private final HubApiClient hubClient = new HubApiClient();
     private POS terminal;
+    private String licenceKey;
 
     public MainSystem() {
         super("Kotahub");
         setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
         setSize(new Dimension(1366, 768));
-        setMinimumSize(new Dimension(1000, 650));
+        setMinimumSize(new Dimension(1080, 680));
         setLocationRelativeTo(null);
-        setContentPane(new LicenseGate(hubClient, this::openTerminal));
         Notifications.getInstance().setJFrame(this);
         addWindowListener(new java.awt.event.WindowAdapter() {
             @Override
@@ -35,38 +40,105 @@ public class MainSystem extends JFrame {
                 }
             }
         });
+
+        String remembered = LicenceStore.loadKey();
+        if (remembered == null) {
+            showGate(null, null);
+        } else {
+            resume(remembered);
+        }
     }
 
-    private void openTerminal(HubSession session) {
-        SaleSubmissionService sales = new SaleSubmissionService(hubClient, session);
-        terminal = new POS(hubClient, session, sales);
+    /** Tries the key this machine was activated with, without showing the gate first. */
+    private void resume(String key) {
+        showGate(key, "Checking the licence on file…");
+        new SwingWorker<HubSession, Void>() {
+            @Override
+            protected HubSession doInBackground() throws Exception {
+                return hubClient.openSession(key);
+            }
 
-        JPanel root = new JPanel(new BorderLayout());
-        JPanel shopBanner = new JPanel(new FlowLayout(FlowLayout.LEFT, 18, 8));
-        shopBanner.setBackground(new Color(50, 35, 29));
-        JLabel shopName = new JLabel(nonBlank(session.getShopProfile().shopName, "Your shop"));
-        shopName.setForeground(Color.WHITE);
-        shopName.setFont(new Font("SansSerif", Font.BOLD, 16));
-        shopBanner.add(shopName);
-        String location = session.getShopProfile().displayLocation();
-        if (!location.isBlank()) {
-            JLabel shopLocation = new JLabel(location);
-            shopLocation.setForeground(new Color(232, 220, 207));
-            shopBanner.add(shopLocation);
+            @Override
+            protected void done() {
+                try {
+                    openTerminal(get(), key);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    showGate(key, "The licence check was interrupted. Press the button to try again.");
+                } catch (Exception e) {
+                    Throwable cause = e.getCause() == null ? e : e.getCause();
+                    showGate(key, messageFor(cause));
+                }
+            }
+        }.execute();
+    }
+
+    /**
+     * Turns a refusal into something a shopkeeper can act on.
+     *
+     * <p>"Licence is not valid" is the same text for expired, revoked and unknown, which is why the
+     * till used to look broken after a lapsed renewal. The wording points at renewing, because that
+     * is the one thing they can do from the Hub.
+     */
+    private static String messageFor(Throwable cause) {
+        if (cause instanceof HubApiException api && (api.getStatusCode() == 401 || api.getStatusCode() == 403)) {
+            return "This terminal's licence is not active. Renew it in Hub, then press the button "
+                    + "again - your sales, open orders and the order in progress are safe.";
         }
-        JLabel connection = new JLabel("LICENCE VERIFIED • SESSION ACTIVE");
-        connection.setForeground(new Color(175, 221, 183));
-        shopBanner.add(connection);
-        root.add(shopBanner, BorderLayout.NORTH);
-        root.add(terminal, BorderLayout.CENTER);
+        if (cause instanceof HubApiException api && api.getStatusCode() >= 500) {
+            return "Hub could not check the licence just now. Press the button to try again.";
+        }
+        return "Could not reach Hub to check the licence: " + cause.getMessage()
+                + ". The till stays locked until a check succeeds.";
+    }
 
-        setContentPane(root);
+    private void showGate(String rememberedKey, String message) {
+        setContentPane(new LicenseGate(hubClient, this::openTerminal, rememberedKey, message));
+        revalidate();
+        repaint();
+        if (rememberedKey != null) {
+            // The check failed: keep the key on file so a renewal is picked up automatically.
+            System.out.println("Kotahub: licence check failed, key kept for the next attempt.");
+        }
+    }
+
+    /** Called by the gate once a key has been verified and a session opened. */
+    private void openTerminal(HubSession session) {
+        openTerminal(session, session.getLicenseKey());
+    }
+
+    private void openTerminal(HubSession session, String key) {
+        this.licenceKey = key;
+        LicenceStore.save(key, session.getShopProfile().shopName);
+
+        SaleSubmissionService sales = new SaleSubmissionService(hubClient, session);
+        terminal = new POS(hubClient, session, sales, this::signOff);
+
+        setContentPane(terminal);
         revalidate();
         repaint();
         setLocationRelativeTo(null);
+        Notifications.getInstance().show(Notifications.Type.SUCCESS,
+                Notifications.Location.TOP_CENTER,
+                "Licence verified. " + nonBlank(session.getShopProfile().shopName, "Shop") + " is ready.");
+    }
+
+    /** Manual sign-off: forget this machine's key and go back to the gate. */
+    private void signOff() {
+        LicenceStore.clear();
+        if (terminal != null) {
+            terminal.cleanup();
+            terminal = null;
+        }
+        showGate(null, "Signed off. Enter a licence key to activate this terminal.");
     }
 
     private static String nonBlank(String value, String fallback) {
         return value == null || value.isBlank() ? fallback : value;
+    }
+
+    /** Kept for callers that only need the frame. */
+    public JPanel currentContent() {
+        return (JPanel) getContentPane();
     }
 }

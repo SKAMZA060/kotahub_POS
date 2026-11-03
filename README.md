@@ -14,10 +14,35 @@ mvn clean package
 java -jar target/kotahub-1.0.0.jar
 ```
 
-The client uses the Hub API base URL configured by `KOTAHUB_HUB_BASE_URL` or the Java
-system property `kotahub.hub.baseUrl`. The property takes precedence. The default is the
-production Hub origin, `https://myspazapos.co.za`; configure an override for development or
-staging. For example:
+The Hub origin is resolved in this order, first match wins:
+
+1. the Java system property `kotahub.hub.baseUrl`
+2. the `KOTAHUB_HUB_BASE_URL` environment variable
+3. `kotahub.hub.baseUrl` in the config file `~/.kotahub/hub.properties`
+4. the production Hub, `https://myspazapos.co.za`
+
+The licence screen shows the Hub URL currently in use, so a terminal pointed at the wrong Hub is
+visible before a key is typed. To test against the Hub running on your own machine:
+
+```sh
+# one launch, no files touched; picks a Java 25 runtime even if `java` on PATH is older
+./run-local.sh
+# equivalent, if you prefer the jar directly
+java -Dkotahub.hub.baseUrl=http://127.0.0.1:8081 -jar target/kotahub-1.0.0.jar
+```
+
+The first line of the terminal window reports the endpoint in use, for example
+`Kotahub Hub endpoint: http://127.0.0.1:8081`.
+
+To make that the default for this machine, write the config file once:
+
+```sh
+mkdir -p ~/.kotahub
+printf 'kotahub.hub.baseUrl=http://127.0.0.1:8081\n' > ~/.kotahub/hub.properties
+```
+
+The property and the environment variable still override the file, so a single staging run needs
+no edit. Point at a different file with `-Dkotahub.config=/path/to/hub.properties`.
 
 ```sh
 KOTAHUB_HUB_BASE_URL=https://hub.example.test java -jar target/kotahub-1.0.0.jar
@@ -30,12 +55,56 @@ in explicitly with `KOTAHUB_ALLOW_INSECURE=true` or
 to a public HTTP host. Kotahub does not use a local database; shop, catalogue, licence,
 sale, and cleared-order state come from Hub.
 
+## Building an installer
+
+```sh
+./package.sh
+```
+
+Produces a native installer for the machine it runs on:
+
+| OS | Artifact | Notes |
+|---|---|---|
+| Ubuntu / Debian | `dist/kotahub_1.0.0_amd64.deb` | Installs to `/opt/kotahub` with a menu entry |
+| Windows 10/11 | `dist/kotahub_1.0.0_win64.msi` | Needs WiX Toolset 3.x on `PATH` |
+
+Both bundle their own Java 25 runtime, so a shop does not have to install Java to run the till.
+jpackage cannot cross-build: run the script on each target OS (or in a matching CI runner).
+
+Publish the artifact to the Hub bucket **with the exact filename above** - the public
+`/download` page and Hub's download allow-list both key off these names. Adding a new artifact
+means updating `DownloadAllowList.DEFAULT_PUBLISHED_FILES` and the page together; a test asserts
+the two cannot drift apart.
+
 ## Starting a till
 
 An active internet connection and a valid Hub licence are required to open a terminal
 session. Kotahub verifies the key online, exchanges it for the existing desktop token,
 loads the authenticated shop profile, and then opens the POS. A failed or offline
 verification does not open the terminal.
+
+The key only has to be typed once. After a successful activation it is remembered in
+`~/.kotahub/session.properties` (readable only by the account that runs the till) and the
+next start goes straight to the counter. The file is never treated as an entitlement:
+every start still asks Hub, and while the till is open the licence is re-checked every five
+minutes.
+
+If Hub says the licence is no longer active, selling is paused:
+
+- at start-up the licence gate returns with the remembered key filled in and the reason on
+  screen, so renewing in Hub and pressing the button is the whole recovery;
+- mid-shift the terminal is covered by a *Licence inactive* card, and the order on the
+  counter, the open-order list and the outbox all stay alive underneath. Once the licence
+  checks out again, the cashier continues exactly where they left off.
+
+Nothing is lost by a lapse: completed sales live in Hub and unsent ones wait in the outbox,
+so re-subscribing restores access without re-entering keys or re-ringing up the order.
+`Sign off` in the header forgets the key on this machine and returns to the gate - use it
+when the till changes hands.
+
+The order in progress is written to `~/.kotahub/cart.properties` as it is rung up and
+deleted the moment the sale is accepted, so a crash or a closed lid does not cost the
+customer their order.
 
 Products are read from Hub's desktop catalogue. The last successful catalogue is cached
 under `~/.kotahub/cache/products.json` so the current session can continue to display
@@ -50,6 +119,16 @@ the terminal remains open. The cart is cleared only after Hub accepts the sale o
 outbox durably stores it; an outbox write failure leaves the cart available for retry.
 Queued sales are identified as pending sync and are not represented as Hub-completed
 sales until the server accepts them.
+
+## Tests
+
+```sh
+mvn test
+```
+
+Covers the remembered activation, the in-progress order and their failure modes - a corrupt
+file must ask for the key again rather than stop the till, and a paid order must never come
+back as a duplicate.
 
 ## Existing Hub API contract used
 

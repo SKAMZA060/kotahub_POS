@@ -16,12 +16,17 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.awt.BorderLayout;
+import java.awt.Dimension;
 import javax.swing.BorderFactory;
+import javax.swing.JButton;
 import javax.swing.JComponent;
+import javax.swing.JPanel;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import raven.toast.Notifications;
+import ui.Theme;
 import utils.OrderQr;
 
 /**
@@ -37,7 +42,14 @@ public class OrderPanel extends PanelRound {
     private final Set<Long> clearingOrderIds = new HashSet<>();
     private HubApiClient hubClient;
     private String accessToken;
-    private Swing.Button cmdScanClear;
+    private JButton cmdScanClear;
+    private java.awt.CardLayout cards;
+    private javax.swing.JPanel listHolder;
+
+    /** Shown while there is nothing to clear, so an empty list reads as "nothing waiting". */
+    private final javax.swing.JLabel emptyHint = new javax.swing.JLabel(
+            "<html><div style='text-align:center;'>No open orders.<br>"
+            + "Completed orders appear here.</div></html>");
 
     public OrderPanel() {
         initComponents();
@@ -53,7 +65,15 @@ public class OrderPanel extends PanelRound {
         ordersContainer.setOpaque(false);
         
         scroll.setViewportView(ordersContainer);
-        
+    }
+
+    private void refreshEmptyHint() {
+        if (listHolder == null) {
+            return;
+        }
+        cards.show(listHolder, currentOrders.isEmpty() ? "empty" : "list");
+        listHolder.revalidate();
+        listHolder.repaint();
     }
 
     public void addOrderToScrollPane(OrderLists orderPanel) {
@@ -85,6 +105,7 @@ public class OrderPanel extends PanelRound {
         // Refresh the display
         ordersContainer.revalidate();
         ordersContainer.repaint();
+        refreshEmptyHint();
 
         // Scroll to bottom to show newest order
         SwingUtilities.invokeLater(() -> {
@@ -271,6 +292,7 @@ public class OrderPanel extends PanelRound {
                 }
                 ordersContainer.revalidate();
                 ordersContainer.repaint();
+                refreshEmptyHint();
                 return;
             }
         }
@@ -324,69 +346,47 @@ public class OrderPanel extends PanelRound {
     // <editor-fold defaultstate="collapsed" desc="Generated Code">//GEN-BEGIN:initComponents
     private void initComponents() {
 
-        jPanel1 = new javax.swing.JPanel();
         scroll = new javax.swing.JScrollPane();
-        jLabel1 = new javax.swing.JLabel();
-        cmdScanClear = new Swing.Button();
+        jLabel1 = Theme.sectionLabel("Orders");
+        cmdScanClear = new JButton("Scan to clear");
 
-        jPanel1.setBackground(new java.awt.Color(255, 255, 255));
+        setBackground(Theme.CARD);
+        setBorder(BorderFactory.createEmptyBorder(14, 14, 14, 14));
+        setLayout(new BorderLayout(0, 10));
 
-        javax.swing.GroupLayout jPanel1Layout = new javax.swing.GroupLayout(jPanel1);
-        jPanel1.setLayout(jPanel1Layout);
-        jPanel1Layout.setHorizontalGroup(
-            jPanel1Layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addComponent(scroll, javax.swing.GroupLayout.Alignment.TRAILING, javax.swing.GroupLayout.PREFERRED_SIZE, 256, javax.swing.GroupLayout.PREFERRED_SIZE)
-        );
-        jPanel1Layout.setVerticalGroup(
-            jPanel1Layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGroup(jPanel1Layout.createSequentialGroup()
-                .addContainerGap()
-                .addComponent(scroll, javax.swing.GroupLayout.DEFAULT_SIZE, 192, Short.MAX_VALUE)
-                .addContainerGap())
-        );
+        scroll.setBorder(null);
+        scroll.setOpaque(false);
+        scroll.getViewport().setOpaque(false);
 
-        jLabel1.setFont(new java.awt.Font("Impact", 0, 18)); // NOI18N
-        jLabel1.setForeground(new java.awt.Color(255, 51, 0));
-        jLabel1.setText("Orders");
+        cmdScanClear.setFont(Theme.strong(12));
+        cmdScanClear.putClientProperty(com.formdev.flatlaf.FlatClientProperties.STYLE,
+                "background:#FFFFFF; foreground:#221D1A; borderColor:#E4DED8;"
+                        + " hoverBackground:#F3EEE9; focusWidth:0; arc:10;");
+        cmdScanClear.setPreferredSize(new Dimension(0, 38));
+        cmdScanClear.addActionListener(evt -> cmdScanClearActionPerformed(evt));
 
-        cmdScanClear.setBackground(new java.awt.Color(255, 51, 0));
-        cmdScanClear.setForeground(new java.awt.Color(255, 255, 255));
-        cmdScanClear.setText("Scan to Clear");
-        cmdScanClear.setFont(new java.awt.Font("Impact", 0, 13)); // NOI18N
-        cmdScanClear.addActionListener(new java.awt.event.ActionListener() {
-            public void actionPerformed(java.awt.event.ActionEvent evt) {
-                cmdScanClearActionPerformed(evt);
-            }
-        });
+        emptyHint.setHorizontalAlignment(javax.swing.SwingConstants.CENTER);
+        emptyHint.setForeground(Theme.MUTED);
+        emptyHint.setFont(Theme.body(12));
+        JPanel emptyState = new JPanel(new java.awt.GridBagLayout());
+        emptyState.setOpaque(false);
+        emptyState.add(emptyHint);
 
-        javax.swing.GroupLayout layout = new javax.swing.GroupLayout(this);
-        this.setLayout(layout);
-        layout.setHorizontalGroup(
-            layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGroup(layout.createSequentialGroup()
-                .addContainerGap()
-                .addGroup(layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-                    .addComponent(jPanel1, javax.swing.GroupLayout.PREFERRED_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.PREFERRED_SIZE)
-                    .addComponent(cmdScanClear, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
-                    .addComponent(jLabel1, javax.swing.GroupLayout.DEFAULT_SIZE, 265, Short.MAX_VALUE)))
-        );
-        layout.setVerticalGroup(
-            layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGroup(javax.swing.GroupLayout.Alignment.TRAILING, layout.createSequentialGroup()
-                .addContainerGap()
-                .addComponent(jLabel1, javax.swing.GroupLayout.PREFERRED_SIZE, 29, javax.swing.GroupLayout.PREFERRED_SIZE)
-                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                .addComponent(jPanel1, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
-                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                .addComponent(cmdScanClear, javax.swing.GroupLayout.PREFERRED_SIZE, 30, javax.swing.GroupLayout.PREFERRED_SIZE)
-                .addContainerGap())
-        );
+        cards = new java.awt.CardLayout();
+        listHolder = new JPanel(cards);
+        listHolder.setOpaque(false);
+        listHolder.add(scroll, "list");
+        listHolder.add(emptyState, "empty");
+
+        add(jLabel1, BorderLayout.NORTH);
+        add(listHolder, BorderLayout.CENTER);
+        add(cmdScanClear, BorderLayout.SOUTH);
+        refreshEmptyHint();
     }// </editor-fold>//GEN-END:initComponents
 
-
+    /** The order list layout is written by hand so the scan button stays pinned under the list. */
     // Variables declaration - do not modify//GEN-BEGIN:variables
     private javax.swing.JLabel jLabel1;
-    private javax.swing.JPanel jPanel1;
     private javax.swing.JScrollPane scroll;
     // End of variables declaration//GEN-END:variables
 }

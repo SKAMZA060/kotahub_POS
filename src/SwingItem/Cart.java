@@ -12,16 +12,22 @@ import api.SaleSubmissionService;
 import ui.PaymentDialog;
 import utils.OrderQr;
 import utils.ReceiptPrinter;
+import com.formdev.flatlaf.FlatClientProperties;
+import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.text.DecimalFormat;
 import java.util.List;
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
+import javax.swing.JButton;
 import javax.swing.JComponent;
+import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JTextField;
 import javax.swing.Box;
 import javax.swing.SwingWorker;
+import ui.Theme;
 import raven.toast.Notifications;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -66,12 +72,15 @@ public class Cart extends JPanel {
         initializePaymentMethods();
         setupEventHandlers();
         
+        // The customer field takes focus at start-up: it is the first thing a cashier types, and it
+        // keeps the focus ring off the scan button.
+        javax.swing.SwingUtilities.invokeLater(cmdCustomer::requestFocusInWindow);
+
         logger.info("Cart component initialized successfully");
     }
 
     private void initializeUI() {
-        cmdCustomer.setHint("Customer name");
-        cmdCustomer.setHintColor(new Color(255, 51, 0));
+        Theme.styleField(cmdCustomer);
         setupCartUI();
     }
 
@@ -102,6 +111,7 @@ public class Cart extends JPanel {
         cartModel.addItem(product, quantity);
         updateTotal();
         refreshCartDisplay();
+        persistDraft();
         logger.debug("Added {} units of product {} to cart", quantity, product.getProductName());
     }
 
@@ -122,6 +132,7 @@ public class Cart extends JPanel {
                 existingItem.get().setQuantity(newQuantity);
                 updateTotal();
                 refreshCartDisplay();
+                persistDraft();
                 logger.debug("Updated quantity for product {} to {}", product.getProductName(), newQuantity);
             }
         }
@@ -139,6 +150,7 @@ public class Cart extends JPanel {
             cartModel.removeItem(product, existing.get().getQuantity());
             updateTotal();
             refreshCartDisplay();
+            persistDraft();
             logger.debug("Removed product {} from cart", product.getProductName());
         }
     }
@@ -180,6 +192,7 @@ public class Cart extends JPanel {
         cartModel.clear();
         lbTotal.setText("R0.00");
         refreshCartDisplay();
+        api.CartDraftStore.clear();
         logger.debug("Cleared cart containing {} items", itemCount);
     }
 
@@ -327,6 +340,48 @@ public class Cart extends JPanel {
         lbTotal.setText("R0.00");
         refreshCartDisplay();
         cmdCustomer.setText("");
+        // The sale is Hub's now: keeping the draft would offer it as a duplicate order tomorrow.
+        api.CartDraftStore.clear();
+    }
+
+    /** Writes the order in progress, so a lapse or a crash cannot lose a half-rung-up sale. */
+    private void persistDraft() {
+        if (processingTransaction) {
+            return;
+        }
+        List<api.CartDraftStore.Line> lines = cartModel.getItems().stream()
+                .map(item -> new api.CartDraftStore.Line(
+                        item.getProduct().getProductId(),
+                        item.getProduct().getProductName(),
+                        item.getProduct().getProductPrice(),
+                        item.getQuantity(),
+                        item.getProduct().getBarcode()))
+                .toList();
+        api.CartDraftStore.save(cmdCustomer == null ? "" : cmdCustomer.getText(), lines);
+    }
+
+    /** Restores whatever was on the counter when this terminal last stopped. */
+    private void restoreDraft() {
+        api.CartDraftStore.Draft draft = api.CartDraftStore.load();
+        if (draft.isEmpty()) {
+            return;
+        }
+        for (api.CartDraftStore.Line line : draft.lines()) {
+            Product product = new Product();
+            product.setProductId((int) line.productId());
+            product.setProductName(line.productName());
+            product.setProductPrice(line.unitPrice());
+            product.setBarcode(line.barcode());
+            cartModel.addItem(product, line.quantity());
+        }
+        if (draft.customerName() != null && !draft.customerName().isBlank()) {
+            cmdCustomer.setText(draft.customerName());
+        }
+        updateTotal();
+        refreshCartDisplay();
+        Notifications.getInstance().show(Notifications.Type.INFO,
+                Notifications.Location.TOP_CENTER,
+                "Restored the order that was on the counter.");
     }
 
     private void finishProcessing() {
@@ -384,6 +439,7 @@ public class Cart extends JPanel {
         this.saleSubmissionService = saleSubmissionService;
         removeScrollPaneBorders();
         initializePaymentMethods();
+        restoreDraft();
         logger.info("Kotahub terminal runtime initialized for {}", shopProfile.shopName);
     }
 
@@ -526,177 +582,83 @@ public class Cart extends JPanel {
     /**
      * Auto-generated form initialization - keep this as is
      */
-    @SuppressWarnings("unchecked")
     // <editor-fold defaultstate="collapsed" desc="Generated Code">//GEN-BEGIN:initComponents
     private void initComponents() {
 
-        jPanel1 = new javax.swing.JPanel();
-        jLabel1 = new javax.swing.JLabel();
-        cmdCustomer = new Swing.MyTextField();
-        jSeparator1 = new javax.swing.JSeparator();
-        jLabel2 = new javax.swing.JLabel();
+        cmdCustomer = new JTextField();
         scroll = new javax.swing.JScrollPane();
         panelRound2 = new Swing.PanelRound();
-        jSeparator2 = new javax.swing.JSeparator();
         cmdPaymentMethod = new javax.swing.JComboBox<>();
-        cmdPay = new Swing.Button();
-        panelRound1 = new Swing.PanelRound();
-        jLabel4 = new javax.swing.JLabel();
-        lbTotal = new javax.swing.JLabel();
-        jLabel3 = new javax.swing.JLabel();
-        cmdClear = new Swing.Button();
+        cmdPay = Theme.primary("Process transaction");
+        cmdClear = Theme.secondary("Clear");
+        lbTotal = new javax.swing.JLabel("R0.00");
 
-        javax.swing.GroupLayout jPanel1Layout = new javax.swing.GroupLayout(jPanel1);
-        jPanel1.setLayout(jPanel1Layout);
-        jPanel1Layout.setHorizontalGroup(
-            jPanel1Layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGap(0, 100, Short.MAX_VALUE)
-        );
-        jPanel1Layout.setVerticalGroup(
-            jPanel1Layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGap(0, 100, Short.MAX_VALUE)
-        );
+        setBackground(Theme.CARD);
+        setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 0, 0, 1, Theme.BORDER),
+                BorderFactory.createEmptyBorder(16, 16, 16, 16)));
+        setLayout(new BorderLayout(0, 12));
 
-        setBackground(new java.awt.Color(255, 255, 255));
+        cmdCustomer.setFont(Theme.body(13));
+        cmdCustomer.putClientProperty(FlatClientProperties.PLACEHOLDER_TEXT, "Customer name (optional)");
 
-        jLabel1.setFont(new java.awt.Font("Impact", 0, 18)); // NOI18N
-        jLabel1.setForeground(new java.awt.Color(255, 51, 0));
-        jLabel1.setIcon(new javax.swing.ImageIcon(getClass().getResource("/icons/contacts_product_25dp_EA3323_FILL0_wght400_GRAD0_opsz24.png"))); // NOI18N
-        jLabel1.setText("Customer Information");
-
-        cmdCustomer.setBorder(null);
-        cmdCustomer.addActionListener(new java.awt.event.ActionListener() {
-            public void actionPerformed(java.awt.event.ActionEvent evt) {
-                cmdCustomerActionPerformed(evt);
-            }
-        });
-
-        jLabel2.setFont(new java.awt.Font("Impact", 0, 18)); // NOI18N
-        jLabel2.setForeground(new java.awt.Color(255, 51, 0));
-        jLabel2.setIcon(new javax.swing.ImageIcon(getClass().getResource("/icons/order_approve_25dp_EA3323_FILL0_wght400_GRAD0_opsz24.png"))); // NOI18N
-        jLabel2.setText("Order Details");
-
-        scroll.setBackground(new java.awt.Color(255, 255, 255));
+        panelRound2.setBackgroundColor(Theme.CARD);
+        panelRound2.setBorderRadius(0);
         scroll.setBorder(null);
-        scroll.setForeground(new java.awt.Color(255, 255, 255));
-
-        javax.swing.GroupLayout panelRound2Layout = new javax.swing.GroupLayout(panelRound2);
-        panelRound2.setLayout(panelRound2Layout);
-        panelRound2Layout.setHorizontalGroup(
-            panelRound2Layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGap(0, 268, Short.MAX_VALUE)
-        );
-        panelRound2Layout.setVerticalGroup(
-            panelRound2Layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGap(0, 337, Short.MAX_VALUE)
-        );
-
+        scroll.setOpaque(false);
+        scroll.getViewport().setOpaque(false);
         scroll.setViewportView(panelRound2);
 
-        cmdPaymentMethod.setFont(new java.awt.Font("SansSerif", 0, 12)); // NOI18N
-        cmdPaymentMethod.setForeground(new java.awt.Color(255, 51, 0));
+        cmdPaymentMethod.setFont(Theme.body(13));
+        cmdPaymentMethod.putClientProperty(FlatClientProperties.STYLE, "arc:10;");
 
-        cmdPay.setBackground(new java.awt.Color(255, 0, 0));
-        cmdPay.setForeground(new java.awt.Color(255, 255, 255));
-        cmdPay.setText("Process Transaction");
-        cmdPay.setFont(new java.awt.Font("Impact", 0, 14)); // NOI18N
+        lbTotal.setFont(Theme.strong(24));
+        lbTotal.setForeground(Theme.INK);
 
-        jLabel4.setFont(new java.awt.Font("Impact", 0, 14)); // NOI18N
-        jLabel4.setForeground(new java.awt.Color(255, 51, 0));
-        jLabel4.setText("Total:");
+        cmdPay.setPreferredSize(new Dimension(0, 44));
+        cmdClear.addActionListener(evt -> cmdClearActionPerformed(evt));
 
-        lbTotal.setFont(new java.awt.Font("Impact", 0, 14)); // NOI18N
-        lbTotal.setForeground(new java.awt.Color(255, 51, 0));
-        lbTotal.setText("R0.00");
+        // ---- header: order title + clear, then the customer field
+        JPanel header = new JPanel();
+        header.setOpaque(false);
+        header.setLayout(new BorderLayout(8, 8));
 
-        javax.swing.GroupLayout panelRound1Layout = new javax.swing.GroupLayout(panelRound1);
-        panelRound1.setLayout(panelRound1Layout);
-        panelRound1Layout.setHorizontalGroup(
-            panelRound1Layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGroup(panelRound1Layout.createSequentialGroup()
-                .addComponent(jLabel4, javax.swing.GroupLayout.PREFERRED_SIZE, 142, javax.swing.GroupLayout.PREFERRED_SIZE)
-                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                .addComponent(lbTotal, javax.swing.GroupLayout.DEFAULT_SIZE, 78, Short.MAX_VALUE)
-                .addContainerGap())
-        );
-        panelRound1Layout.setVerticalGroup(
-            panelRound1Layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGroup(javax.swing.GroupLayout.Alignment.TRAILING, panelRound1Layout.createSequentialGroup()
-                .addContainerGap(javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
-                .addGroup(panelRound1Layout.createParallelGroup(javax.swing.GroupLayout.Alignment.BASELINE)
-                    .addComponent(jLabel4)
-                    .addComponent(lbTotal))
-                .addContainerGap())
-        );
+        JPanel headerRow = new JPanel(new BorderLayout());
+        headerRow.setOpaque(false);
+        headerRow.add(Theme.sectionLabel("Current order"), BorderLayout.WEST);
+        headerRow.add(cmdClear, BorderLayout.EAST);
 
-        jLabel3.setFont(new java.awt.Font("Impact", 0, 18)); // NOI18N
-        jLabel3.setForeground(new java.awt.Color(255, 51, 0));
-        jLabel3.setText("Order Summary");
+        header.add(headerRow, BorderLayout.NORTH);
+        header.add(cmdCustomer, BorderLayout.SOUTH);
 
-        cmdClear.setBackground(new java.awt.Color(255, 51, 0));
-        cmdClear.setForeground(new java.awt.Color(255, 255, 255));
-        cmdClear.setText("Clear");
-        cmdClear.setEffectColor(new java.awt.Color(0, 0, 0));
-        cmdClear.setFont(new java.awt.Font("Impact", 0, 14)); // NOI18N
-        cmdClear.addActionListener(new java.awt.event.ActionListener() {
-            public void actionPerformed(java.awt.event.ActionEvent evt) {
-                cmdClearActionPerformed(evt);
-            }
-        });
+        // ---- footer: total, payment method, then the one primary action
+        JPanel summary = new JPanel();
+        summary.setOpaque(false);
+        summary.setLayout(new javax.swing.BoxLayout(summary, javax.swing.BoxLayout.Y_AXIS));
 
-        javax.swing.GroupLayout layout = new javax.swing.GroupLayout(this);
-        this.setLayout(layout);
-        layout.setHorizontalGroup(
-            layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGroup(layout.createSequentialGroup()
-                .addContainerGap()
-                .addGroup(layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-                    .addComponent(jLabel1, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
-                    .addComponent(cmdCustomer, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
-                    .addComponent(jSeparator1)
-                    .addComponent(jSeparator2)
-                    .addComponent(jLabel3, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
-                    .addComponent(panelRound1, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
-                    .addComponent(cmdPaymentMethod, 0, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
-                    .addComponent(scroll, javax.swing.GroupLayout.PREFERRED_SIZE, 0, Short.MAX_VALUE)
-                    .addGroup(layout.createSequentialGroup()
-                        .addComponent(cmdPay, javax.swing.GroupLayout.PREFERRED_SIZE, 231, javax.swing.GroupLayout.PREFERRED_SIZE)
-                        .addGap(0, 0, Short.MAX_VALUE))
-                    .addGroup(layout.createSequentialGroup()
-                        .addComponent(jLabel2, javax.swing.GroupLayout.PREFERRED_SIZE, 140, javax.swing.GroupLayout.PREFERRED_SIZE)
-                        .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                        .addComponent(cmdClear, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)))
-                .addContainerGap())
-        );
-        layout.setVerticalGroup(
-            layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
-            .addGroup(layout.createSequentialGroup()
-                .addContainerGap()
-                .addComponent(jLabel1)
-                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                .addComponent(cmdCustomer, javax.swing.GroupLayout.PREFERRED_SIZE, 33, javax.swing.GroupLayout.PREFERRED_SIZE)
-                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                .addComponent(jSeparator1, javax.swing.GroupLayout.PREFERRED_SIZE, 10, javax.swing.GroupLayout.PREFERRED_SIZE)
-                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                .addGroup(layout.createParallelGroup(javax.swing.GroupLayout.Alignment.BASELINE)
-                    .addComponent(jLabel2)
-                    .addComponent(cmdClear, javax.swing.GroupLayout.PREFERRED_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.PREFERRED_SIZE))
-                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                .addComponent(scroll, javax.swing.GroupLayout.DEFAULT_SIZE, 241, Short.MAX_VALUE)
-                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                .addComponent(jSeparator2, javax.swing.GroupLayout.PREFERRED_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.PREFERRED_SIZE)
-                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                .addComponent(jLabel3)
-                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                .addComponent(panelRound1, javax.swing.GroupLayout.PREFERRED_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.PREFERRED_SIZE)
-                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                .addComponent(cmdPaymentMethod, javax.swing.GroupLayout.PREFERRED_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.PREFERRED_SIZE)
-                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
-                .addComponent(cmdPay, javax.swing.GroupLayout.PREFERRED_SIZE, 36, javax.swing.GroupLayout.PREFERRED_SIZE)
-                .addContainerGap())
-        );
+        JPanel totalRow = new JPanel(new BorderLayout());
+        totalRow.setOpaque(false);
+        totalRow.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(1, 0, 0, 0, Theme.BORDER),
+                BorderFactory.createEmptyBorder(12, 0, 8, 0)));
+        JLabel totalCaption = Theme.muted("Total", 13);
+        totalRow.add(totalCaption, BorderLayout.WEST);
+        totalRow.add(lbTotal, BorderLayout.EAST);
+
+        summary.add(totalRow);
+        summary.add(cmdPaymentMethod);
+        summary.add(Box.createRigidArea(new Dimension(0, 10)));
+        summary.add(cmdPay);
+
+        add(header, BorderLayout.NORTH);
+        add(scroll, BorderLayout.CENTER);
+        add(summary, BorderLayout.SOUTH);
     }// </editor-fold>//GEN-END:initComponents
 
+    /**
+     * The cart's layout is written by hand: the generated form pushed the total, the payment method
+     * and the pay button past the bottom edge of a 250px column, which is why the till looked clipped.
+     */
     private void cmdCustomerActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_cmdCustomerActionPerformed
         // TODO add your handling code here:
     }//GEN-LAST:event_cmdCustomerActionPerformed
@@ -713,19 +675,11 @@ public class Cart extends JPanel {
      */
 
     // Variables declaration - do not modify//GEN-BEGIN:variables
-    private Swing.Button cmdClear;
-    private Swing.MyTextField cmdCustomer;
-    private Swing.Button cmdPay;
+    private JButton cmdClear;
+    private JTextField cmdCustomer;
+    private JButton cmdPay;
     private javax.swing.JComboBox<String> cmdPaymentMethod;
-    private javax.swing.JLabel jLabel1;
-    private javax.swing.JLabel jLabel2;
-    private javax.swing.JLabel jLabel3;
-    private javax.swing.JLabel jLabel4;
-    private javax.swing.JPanel jPanel1;
-    private javax.swing.JSeparator jSeparator1;
-    private javax.swing.JSeparator jSeparator2;
     private javax.swing.JLabel lbTotal;
-    private Swing.PanelRound panelRound1;
     private Swing.PanelRound panelRound2;
     private javax.swing.JScrollPane scroll;
     // End of variables declaration//GEN-END:variables
