@@ -24,6 +24,7 @@ public final class HubApiClient {
     private static final Type MEAL_LIST_TYPE = new TypeToken<List<HubMeal>>() { }.getType();
     private static final Type RECIPE_LIST_TYPE = new TypeToken<List<HubRecipeLine>>() { }.getType();
     private static final Type KITCHEN_LIST_TYPE = new TypeToken<List<HubKitchenOrder>>() { }.getType();
+    private static final Type TILL_ORDER_LIST_TYPE = new TypeToken<List<HubTillOrder>>() { }.getType();
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(15);
 
     private final String baseUrl;
@@ -107,6 +108,36 @@ public final class HubApiClient {
             throw e;
         } catch (RuntimeException e) {
             throw new HubApiException("Hub returned an invalid sale confirmation", 502, true);
+        }
+    }
+
+    /** Recent orders that have not yet been cleared by this shop's till. */
+    public List<HubTillOrder> getOpenOrders(String token, int limit) throws HubApiException {
+        int safeLimit = Math.min(Math.max(limit, 1), 200);
+        String body = request("GET", "/api/desktop/sales/open?limit=" + safeLimit, null, token);
+        try {
+            List<HubTillOrder> orders = GSON.fromJson(new JsonParser().parse(body), TILL_ORDER_LIST_TYPE);
+            return orders == null ? new ArrayList<>() : orders;
+        } catch (RuntimeException e) {
+            throw new HubApiException("Hub returned an invalid open-order list", 502, true);
+        }
+    }
+
+    /**
+     * Marks a sale as cleared from the active order list.
+     *
+     * <p>The Hub retains the sale and its items in the ledger. A successful response is required
+     * before the till removes the row from its local list.
+     */
+    public void clearSale(String token, long saleId) throws HubApiException {
+        if (saleId <= 0) {
+            throw new IllegalArgumentException("Sale id must be positive");
+        }
+        JsonObject response = postJson("/api/desktop/sales/" + saleId + "/clear", Map.of(), token);
+        if (!response.has("id") || response.get("id").isJsonNull()
+                || response.get("id").getAsLong() != saleId
+                || !response.has("cleared") || !response.get("cleared").getAsBoolean()) {
+            throw new HubApiException("Hub did not confirm that the order was cleared", 502, true);
         }
     }
 

@@ -6,12 +6,21 @@ package SwingItem;
 
 
 import Swing.PanelRound;
+import api.HubApiClient;
+import api.HubSession;
+import api.HubTillOrder;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import javax.swing.BorderFactory;
 import javax.swing.JComponent;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
 import raven.toast.Notifications;
 import utils.OrderQr;
 
@@ -21,8 +30,13 @@ import utils.OrderQr;
  */
 public class OrderPanel extends PanelRound {
 
+    private static final Logger LOGGER = Logger.getLogger(OrderPanel.class.getName());
+
     private javax.swing.JPanel ordersContainer;
     private final List<OrderLists> currentOrders = new ArrayList<>();
+    private final Set<Long> clearingOrderIds = new HashSet<>();
+    private HubApiClient hubClient;
+    private String accessToken;
     private Swing.Button cmdScanClear;
 
     public OrderPanel() {
@@ -43,6 +57,10 @@ public class OrderPanel extends PanelRound {
     }
 
     public void addOrderToScrollPane(OrderLists orderPanel) {
+        if (currentOrders.stream().anyMatch(
+                existing -> existing.getOrderNumber().equals(orderPanel.getOrderNumber()))) {
+            return;
+        }
         currentOrders.add(orderPanel);
         
         // Wrap orderPanel in a JPanel with FlowLayout centered
@@ -75,26 +93,63 @@ public class OrderPanel extends PanelRound {
         
     }
 
-    // Method to clear all orders
+    /** Loads persisted, uncleared orders when the licensed till session starts. */
+    public void initializeRuntime(HubApiClient client, HubSession session) {
+        this.hubClient = client;
+        this.accessToken = session.getAccessToken();
+        new SwingWorker<List<HubTillOrder>, Void>() {
+            @Override
+            protected List<HubTillOrder> doInBackground() throws Exception {
+                return hubClient.getOpenOrders(accessToken, 200);
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    List<HubTillOrder> orders = get();
+                    // The endpoint is newest-first; add oldest-first so the newest order appears
+                    // at the bottom, consistent with orders placed during this till session.
+                    for (int i = orders.size() - 1; i >= 0; i--) {
+                        HubTillOrder order = orders.get(i);
+                        if (order.id != null) {
+                            addOrderToScrollPane(toOrderList(order));
+                        }
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    showWarning("Could not load open orders from Hub.");
+                } catch (ExecutionException e) {
+                    Throwable cause = e.getCause() == null ? e : e.getCause();
+                    LOGGER.log(Level.WARNING, "Could not load open orders from Hub", cause);
+                    showWarning("Could not load open orders from Hub: " + cause.getMessage());
+                }
+            }
+        }.execute();
+    }
+
+    private static OrderLists toOrderList(HubTillOrder order) {
+        String status = Boolean.TRUE.equals(order.refunded) ? "Refunded"
+                : order.orderState == null || order.orderState.isBlank()
+                        ? (order.paymentMethod == null ? "Recorded" : order.paymentMethod)
+                        : order.orderState;
+        String time = order.timestamp == null ? "" : order.timestamp.replace('T', ' ');
+        return new OrderLists(String.valueOf(order.id), "Hub order", time, status,
+                order.itemCount == null ? 0 : order.itemCount);
+    }
+
+    // Method to clear all orders. Each stays visible unless Hub confirms its durable clear.
     public void clearAllOrders() {
         int result = JOptionPane.showConfirmDialog(
             this, 
-            "Are you sure you want to clear all orders?", 
+            "Are you sure you want to clear all orders from Hub?",
             "Clear Orders", 
             JOptionPane.YES_NO_OPTION
         );
-        
+
         if (result == JOptionPane.YES_OPTION) {
-            // Clear the container
-            ordersContainer.removeAll();
-            ordersContainer.revalidate();
-            ordersContainer.repaint();
-            
-            // Clear the current orders data list
-            currentOrders.clear();
-            
-            // Show success message
-            JOptionPane.showMessageDialog(this, "Orders cleared successfully!", "Success", JOptionPane.INFORMATION_MESSAGE);
+            for (OrderLists order : new ArrayList<>(currentOrders)) {
+                clearByReference(order.getOrderNumber());
+            }
         }
     }
 
@@ -103,14 +158,14 @@ public class OrderPanel extends PanelRound {
         return currentOrders.size();
     }
 
-    // Method to remove a specific order
-    public void removeOrder(OrderLists orderToRemove) {
-        removeOrder(orderToRemove.getOrderNumber());
-    }
-
-    // Method to remove a specific order by order number
-    public void removeOrder(String orderNumber) {
-        currentOrders.removeIf(order -> order.getOrderNumber().equals(orderNumber));
+    /** Called by a manual row click. The order stays visible unless Hub confirms the clear. */
+    public void requestManualClear(OrderLists order) {
+        int answer = JOptionPane.showConfirmDialog(this,
+                "Clear order #" + order.getOrderNumber() + " from the Hub order list?",
+                "Clear order", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+        if (answer == JOptionPane.YES_OPTION) {
+            clearByReference(order.getOrderNumber());
+        }
     }
 
     /**
@@ -118,70 +173,117 @@ public class OrderPanel extends PanelRound {
      *
      * <p>This is the counter's shortcut: the customer hands back the receipt, the gun reads the
      * order code printed at the top, and the order leaves the list without anyone hunting for the
-     * right row. Clearing is a display action - the sale itself is already recorded in the Hub, so
-     * nothing here can lose money.
+     * right row. The row is removed only after Hub has persisted the clear.
      *
      * <p>A payment link is refused rather than treated as an order code. Charging and clearing must
      * never be the same scan, or a customer could clear somebody else's order with their own
      * receipt.
-     *
-     * @return a message describing what happened, for the caller to show
      */
-    public synchronized String clearByScannedCode(String scanned) {
+    public void clearByScannedCode(String scanned) {
         if (scanned == null || scanned.isBlank()) {
-            return "Nothing was scanned.";
+            showWarning("Nothing was scanned.");
+            return;
         }
         if (OrderQr.isPaymentLink(scanned)) {
-            return "That is a payment code, not an order code. Scan the code at the top of the receipt.";
+            showWarning("That is a payment code, not an order code. Scan the code at the top of the receipt.");
+            return;
         }
         String reference = OrderQr.decode(scanned);
         if (reference == null) {
-            return "That code is not a Kotahub order code.";
+            showWarning("That code is not a Kotahub order code.");
+            return;
         }
-        for (OrderLists order : new ArrayList<>(currentOrders)) {
-            if (order.getOrderNumber().equalsIgnoreCase(reference)) {
-                removeOrderFromUI(order);
-                currentOrders.remove(order);
-                return "Order #" + reference + " cleared.";
-            }
-        }
-        return "No open order matches #" + reference + ".";
+        clearByReference(reference);
     }
-    
-    // Remove order from UI only (without database update)
-    public void removeOrderFromUI(OrderLists orderToRemove) {
-        // Find the wrapper containing this order and remove it
-        for (java.awt.Component comp : ordersContainer.getComponents()) {
-            if (comp instanceof javax.swing.JPanel wrapper) {
-                for (java.awt.Component innerComp : wrapper.getComponents()) {
-                    if (innerComp == orderToRemove) {
-                        // Remove the wrapper and its spacing
-                        ordersContainer.remove(wrapper);
-                        
-                        // Also remove the spacing component that follows
-                        int index = -1;
-                        java.awt.Component[] components = ordersContainer.getComponents();
-                        for (int i = 0; i < components.length; i++) {
-                            if (components[i] == wrapper) {
-                                index = i;
-                                break;
-                            }
-                        }
-                        
-                        if (index != -1 && index < components.length - 1) {
-                            java.awt.Component nextComp = components[index + 1];
-                            if (nextComp instanceof javax.swing.Box.Filler) {
-                                ordersContainer.remove(nextComp);
-                            }
-                        }
-                        
-                        ordersContainer.revalidate();
-                        ordersContainer.repaint();
-                        return;
+
+    private void clearByReference(String reference) {
+        final long saleId;
+        try {
+            saleId = Long.parseLong(reference);
+            if (saleId <= 0) {
+                throw new NumberFormatException("not positive");
+            }
+        } catch (NumberFormatException e) {
+            showWarning("This order has not synced to Hub yet, so it cannot be cleared there.");
+            return;
+        }
+        if (hubClient == null || accessToken == null) {
+            showWarning("The Hub session is not ready. The order was not cleared.");
+            return;
+        }
+        if (!clearingOrderIds.add(saleId)) {
+            return;
+        }
+
+        new SwingWorker<Void, Void>() {
+            @Override
+            protected Void doInBackground() throws Exception {
+                hubClient.clearSale(accessToken, saleId);
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    get();
+                    OrderLists order = currentOrders.stream()
+                            .filter(item -> item.getOrderNumber().equals(String.valueOf(saleId)))
+                            .findFirst()
+                            .orElse(null);
+                    if (order != null) {
+                        removeClearedOrder(order);
                     }
+                    showSuccess("Order #" + saleId + " cleared in Hub.");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    showWarning("Could not confirm the clear in Hub. The order remains on the list.");
+                } catch (ExecutionException e) {
+                    Throwable cause = e.getCause() == null ? e : e.getCause();
+                    LOGGER.log(Level.WARNING, "Could not clear order " + saleId + " in Hub", cause);
+                    showWarning("Could not clear order #" + saleId + " in Hub: " + cause.getMessage());
+                } finally {
+                    clearingOrderIds.remove(saleId);
                 }
             }
+        }.execute();
+    }
+
+    private void removeClearedOrder(OrderLists orderToRemove) {
+        currentOrders.remove(orderToRemove);
+        for (java.awt.Component comp : ordersContainer.getComponents()) {
+            if (comp instanceof javax.swing.JPanel wrapper) {
+                boolean containsOrder = false;
+                for (java.awt.Component innerComp : wrapper.getComponents()) {
+                    if (innerComp == orderToRemove) {
+                        containsOrder = true;
+                        break;
+                    }
+                }
+                if (!containsOrder) {
+                    continue;
+                }
+
+                int index = ordersContainer.getComponentZOrder(wrapper);
+                ordersContainer.remove(wrapper);
+                if (index >= 0 && index < ordersContainer.getComponentCount()
+                        && ordersContainer.getComponent(index) instanceof javax.swing.Box.Filler) {
+                    ordersContainer.remove(index);
+                }
+                ordersContainer.revalidate();
+                ordersContainer.repaint();
+                return;
+            }
         }
+    }
+
+    private void showSuccess(String message) {
+        Notifications.getInstance().show(Notifications.Type.SUCCESS,
+                Notifications.Location.TOP_CENTER, message);
+    }
+
+    private void showWarning(String message) {
+        Notifications.getInstance().show(Notifications.Type.WARNING,
+                Notifications.Location.TOP_CENTER, message);
     }
     
     /**
@@ -198,12 +300,7 @@ public class OrderPanel extends PanelRound {
         if (scanned == null) {
             return;
         }
-        String message = clearByScannedCode(scanned);
-        boolean cleared = message.startsWith("Order #");
-        Notifications.getInstance().show(
-                cleared ? Notifications.Type.SUCCESS : Notifications.Type.WARNING,
-                Notifications.Location.TOP_CENTER,
-                message);
+        clearByScannedCode(scanned);
     }
 
     private void removeScrollPaneBorders() {

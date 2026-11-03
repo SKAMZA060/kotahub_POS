@@ -5,7 +5,6 @@
 package SwingItem;
 
 import Swing.PanelRound;
-import java.awt.Component;
 import raven.toast.Notifications;
 
 /**
@@ -72,36 +71,15 @@ public class OrderLists extends PanelRound {
     }
  
     private void clearOrder() {
-        // Remove from UI first
-        if (getParent() != null) {
-            javax.swing.JPanel parent = (javax.swing.JPanel) getParent();
-            parent.remove(this);
-            
-            // Also remove the spacing component that follows this order
-            Component[] components = parent.getComponents();
-            for (int i = 0; i < components.length; i++) {
-                if (components[i] == this) {
-                    if (i + 1 < components.length && components[i + 1] instanceof javax.swing.Box.Filler) {
-                        parent.remove(components[i + 1]);
-                    }
-                    break;
-                }
-            }
-            
-            // Notify the OrderPanel to remove this order from data and database
-            if (parentOrderPanel != null) {
-                parentOrderPanel.removeOrder(this);
-            }
-            
+        if (parentOrderPanel == null) {
             Notifications.getInstance().show(
-                Notifications.Type.SUCCESS,
+                Notifications.Type.WARNING,
                 Notifications.Location.TOP_CENTER,
-                "Order Cleared Successfully!"
+                "This order is not connected to the active Hub till."
             );
-              
-            parent.revalidate();
-            parent.repaint();
+            return;
         }
+        parentOrderPanel.requestManualClear(this);
     }
     
     

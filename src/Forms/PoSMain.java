@@ -42,6 +42,7 @@ public class PoSMain extends javax.swing.JPanel{
          removeScrollPaneBorders();
          cart1.initializeRuntime(client, session, saleSubmissionService);
          cart1.setOrderPanel(orderPanel1);
+         orderPanel1.initializeRuntime(client, session);
       this.cartReference = cart1;
     }
     

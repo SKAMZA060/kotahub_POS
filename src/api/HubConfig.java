@@ -4,7 +4,7 @@ import java.net.URI;
 
 /** Runtime configuration for the Kotahub desktop client. */
 public final class HubConfig {
-    private static final String DEFAULT_BASE_URL = "http://localhost:8080";
+    private static final String DEFAULT_BASE_URL = "https://myspazapos.co.za";
 
     private HubConfig() {
     }
