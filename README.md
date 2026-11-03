@@ -65,16 +65,44 @@ Produces a native installer for the machine it runs on:
 
 | OS | Artifact | Notes |
 |---|---|---|
-| Ubuntu / Debian | `dist/kotahub_1.0.0_amd64.deb` | Installs to `/opt/kotahub` with a menu entry |
-| Windows 10/11 | `dist/kotahub_1.0.0_win64.msi` | Needs WiX Toolset 3.x on `PATH` |
+| Ubuntu / Debian | `dist/kotahub_<version>_amd64.deb` | Installs to `/opt/kotahub` with a menu entry |
+| Windows 10/11 | `dist/kotahub_<version>_win64.msi` | Needs WiX Toolset 3.x on `PATH` |
 
 Both bundle their own Java 25 runtime, so a shop does not have to install Java to run the till.
 jpackage cannot cross-build: run the script on each target OS (or in a matching CI runner).
 
-Publish the artifact to the Hub bucket **with the exact filename above** - the public
-`/download` page and Hub's download allow-list both key off these names. Adding a new artifact
-means updating `DownloadAllowList.DEFAULT_PUBLISHED_FILES` and the page together; a test asserts
-the two cannot drift apart.
+## Releasing
+
+CI does this, not a server. A push to `main`/`master` builds both installers on GitHub runners and
+publishes them to the download bucket — no VM, no manual upload.
+
+| Trigger | Builds | Uploads to S3 | GitHub Release |
+|---|---|---|---|
+| push to `main`/`master` | yes | yes (replaces the download) | no |
+| push tag `v1.2.0` | yes | yes | yes, as a **draft** |
+| manual run | yes | yes | only if "publish release" is ticked |
+
+Two keys are written per platform:
+
+| Key | Purpose |
+|---|---|
+| `kotahub_amd64.deb` / `kotahub_win64.msi` | what the download page serves; replaced every release |
+| `kotahub_<version>_amd64.deb` / `..._win64.msi` | immutable archive for support |
+
+The unversioned names are deliberate: a release never needs an edit to the download page, the
+allow-list or a properties file. Bump `<version>` in `pom.xml`; nothing else changes.
+
+Repository secrets for the upload (Settings → Secrets and variables → Actions). Without them the
+build still succeeds and the upload step skips with a warning:
+
+| Secret | Value |
+|---|---|
+| `AWS_ACCESS_KEY_ID` | key for a deploy user with `s3:PutObject` on the bucket |
+| `AWS_SECRET_ACCESS_KEY` | its secret |
+| `AWS_REGION` | `eu-north-1` |
+| `AWS_S3_BUCKET` | `elasticbeanstalk-eu-north-1-124355652624` |
+
+Use a dedicated deploy user limited to that bucket, not an admin key.
 
 ## Starting a till
 
