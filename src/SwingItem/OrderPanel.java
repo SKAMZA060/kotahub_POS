@@ -12,6 +12,8 @@ import javax.swing.BorderFactory;
 import javax.swing.JComponent;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
+import raven.toast.Notifications;
+import utils.OrderQr;
 
 /**
  *
@@ -21,6 +23,7 @@ public class OrderPanel extends PanelRound {
 
     private javax.swing.JPanel ordersContainer;
     private final List<OrderLists> currentOrders = new ArrayList<>();
+    private Swing.Button cmdScanClear;
 
     public OrderPanel() {
         initComponents();
@@ -109,6 +112,41 @@ public class OrderPanel extends PanelRound {
     public void removeOrder(String orderNumber) {
         currentOrders.removeIf(order -> order.getOrderNumber().equals(orderNumber));
     }
+
+    /**
+     * Clears whatever order a scanned code refers to.
+     *
+     * <p>This is the counter's shortcut: the customer hands back the receipt, the gun reads the
+     * order code printed at the top, and the order leaves the list without anyone hunting for the
+     * right row. Clearing is a display action - the sale itself is already recorded in the Hub, so
+     * nothing here can lose money.
+     *
+     * <p>A payment link is refused rather than treated as an order code. Charging and clearing must
+     * never be the same scan, or a customer could clear somebody else's order with their own
+     * receipt.
+     *
+     * @return a message describing what happened, for the caller to show
+     */
+    public synchronized String clearByScannedCode(String scanned) {
+        if (scanned == null || scanned.isBlank()) {
+            return "Nothing was scanned.";
+        }
+        if (OrderQr.isPaymentLink(scanned)) {
+            return "That is a payment code, not an order code. Scan the code at the top of the receipt.";
+        }
+        String reference = OrderQr.decode(scanned);
+        if (reference == null) {
+            return "That code is not a Kotahub order code.";
+        }
+        for (OrderLists order : new ArrayList<>(currentOrders)) {
+            if (order.getOrderNumber().equalsIgnoreCase(reference)) {
+                removeOrderFromUI(order);
+                currentOrders.remove(order);
+                return "Order #" + reference + " cleared.";
+            }
+        }
+        return "No open order matches #" + reference + ".";
+    }
     
     // Remove order from UI only (without database update)
     public void removeOrderFromUI(OrderLists orderToRemove) {
@@ -146,6 +184,28 @@ public class OrderPanel extends PanelRound {
         }
     }
     
+    /**
+     * Asks for a scan, then clears the matching order.
+     *
+     * <p>The input dialog is used on purpose: a scanner gun types into whatever has focus, so the
+     * field has to be the only thing that can receive the keystrokes. A background listener would
+     * also catch a barcode read at the till, and that one is for a product, not an order.
+     */
+    private void cmdScanClearActionPerformed(java.awt.event.ActionEvent evt) {
+        String scanned = JOptionPane.showInputDialog(this,
+                "Scan the order code from the top of the receipt, then press Enter.",
+                "Clear order by scan", JOptionPane.QUESTION_MESSAGE);
+        if (scanned == null) {
+            return;
+        }
+        String message = clearByScannedCode(scanned);
+        boolean cleared = message.startsWith("Order #");
+        Notifications.getInstance().show(
+                cleared ? Notifications.Type.SUCCESS : Notifications.Type.WARNING,
+                Notifications.Location.TOP_CENTER,
+                message);
+    }
+
     private void removeScrollPaneBorders() {
         scroll.setBorder(BorderFactory.createEmptyBorder());
         scroll.setViewportBorder(BorderFactory.createEmptyBorder());
@@ -170,6 +230,7 @@ public class OrderPanel extends PanelRound {
         jPanel1 = new javax.swing.JPanel();
         scroll = new javax.swing.JScrollPane();
         jLabel1 = new javax.swing.JLabel();
+        cmdScanClear = new Swing.Button();
 
         jPanel1.setBackground(new java.awt.Color(255, 255, 255));
 
@@ -191,6 +252,16 @@ public class OrderPanel extends PanelRound {
         jLabel1.setForeground(new java.awt.Color(255, 51, 0));
         jLabel1.setText("Orders");
 
+        cmdScanClear.setBackground(new java.awt.Color(255, 51, 0));
+        cmdScanClear.setForeground(new java.awt.Color(255, 255, 255));
+        cmdScanClear.setText("Scan to Clear");
+        cmdScanClear.setFont(new java.awt.Font("Impact", 0, 13)); // NOI18N
+        cmdScanClear.addActionListener(new java.awt.event.ActionListener() {
+            public void actionPerformed(java.awt.event.ActionEvent evt) {
+                cmdScanClearActionPerformed(evt);
+            }
+        });
+
         javax.swing.GroupLayout layout = new javax.swing.GroupLayout(this);
         this.setLayout(layout);
         layout.setHorizontalGroup(
@@ -199,6 +270,7 @@ public class OrderPanel extends PanelRound {
                 .addContainerGap()
                 .addGroup(layout.createParallelGroup(javax.swing.GroupLayout.Alignment.LEADING)
                     .addComponent(jPanel1, javax.swing.GroupLayout.PREFERRED_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.PREFERRED_SIZE)
+                    .addComponent(cmdScanClear, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
                     .addComponent(jLabel1, javax.swing.GroupLayout.DEFAULT_SIZE, 265, Short.MAX_VALUE)))
         );
         layout.setVerticalGroup(
@@ -208,6 +280,8 @@ public class OrderPanel extends PanelRound {
                 .addComponent(jLabel1, javax.swing.GroupLayout.PREFERRED_SIZE, 29, javax.swing.GroupLayout.PREFERRED_SIZE)
                 .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
                 .addComponent(jPanel1, javax.swing.GroupLayout.DEFAULT_SIZE, javax.swing.GroupLayout.DEFAULT_SIZE, Short.MAX_VALUE)
+                .addPreferredGap(javax.swing.LayoutStyle.ComponentPlacement.RELATED)
+                .addComponent(cmdScanClear, javax.swing.GroupLayout.PREFERRED_SIZE, 30, javax.swing.GroupLayout.PREFERRED_SIZE)
                 .addContainerGap())
         );
     }// </editor-fold>//GEN-END:initComponents

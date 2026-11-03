@@ -2,10 +2,15 @@ package SwingItem;
 
 import Models.CartItem;
 import Models.Product;
+import api.HubApiClient;
+import api.HubApiException;
+import api.HubPaymentCapabilities;
 import api.HubSaleRequest;
 import api.HubSession;
 import api.HubShopProfile;
 import api.SaleSubmissionService;
+import ui.PaymentDialog;
+import utils.OrderQr;
 import utils.ReceiptPrinter;
 import java.awt.Color;
 import java.awt.Dimension;
@@ -36,8 +41,19 @@ public class Cart extends JPanel {
     // Dependencies
     private final Models.Cart cartModel;
     private SaleSubmissionService saleSubmissionService;
+    private HubApiClient hubClient;
+    private String accessToken;
     private HubShopProfile shopProfile;
     private OrderPanel orderPanelInstance;
+    /**
+     * Gateway behind each payment method, aligned to the combo's indices.
+     *
+     * <p>Kept beside the list rather than inside it because the combo holds Strings: a NetBeans
+     * save regenerates {@code cmdPaymentMethod} as {@code JComboBox<String>}, which would silently
+     * break a combo that stored provider objects. Index 0 is always cash, so it is always null here.
+     */
+    private final java.util.List<HubPaymentCapabilities.Provider> paymentProviders =
+            new java.util.ArrayList<>();
     private boolean processingTransaction;
     private HubSaleRequest unresolvedSaleRequest;
     
@@ -203,7 +219,8 @@ public class Cart extends JPanel {
         HubSaleRequest sale = unresolvedSaleRequest;
         Models.Cart receiptCart = copyCart();
         String customerName = getCustomerName();
-        String paymentMethod = getPaymentMethod();
+        HubPaymentCapabilities.Provider provider = selectedProvider();
+        String paymentMethod = provider == null ? PAYMENT_CASH : provider.label();
         int itemCount = cartModel.getItems().stream().mapToInt(CartItem::getQuantity).sum();
 
         new SwingWorker<SaleSubmissionService.Result, Void>() {
@@ -220,17 +237,43 @@ public class Cart extends JPanel {
                     String reference = queued
                             ? sale.requestId.substring(0, 8).toUpperCase(java.util.Locale.ROOT)
                             : String.valueOf(result.getSale().id);
-                    String status = queued
-                            ? "Pending Hub sync" : "Recorded";
-                    addOrderToUI(reference, customerName, getCurrentTime(), status, itemCount);
                     unresolvedSaleRequest = null;
+
+                    // A gateway payment needs the Hub to already hold the sale: it reads the amount
+                    // from that record rather than trusting this client.
+                    PaymentDialog.Result payment = provider == null ? null
+                            : takeGatewayPayment(provider, sale.requestId, queued);
+
+                    if (payment != null && !payment.isPaid()) {
+                        // The sale is recorded but nobody has paid. The cart is cleared because
+                        // retrying would submit the same basket as a second sale; the order stays
+                        // in the list marked unpaid, and no receipt is printed that would claim
+                        // money was received.
+                        clearCartAfterSubmission();
+                        addOrderToUI(reference, customerName, getCurrentTime(),
+                                "Unpaid - " + (payment.reason == null ? "not paid" : payment.reason),
+                                itemCount);
+                        showErrorNotification("Sale recorded, but the payment did not go through: "
+                                + (payment.reason == null ? "cancelled" : payment.reason)
+                                + ". Order " + reference + " is unpaid.");
+                        return;
+                    }
+
+                    String status = payment != null
+                            ? "Paid - " + paymentMethod
+                            : (queued ? "Pending Hub sync" : "Recorded");
+                    addOrderToUI(reference, customerName, getCurrentTime(), status, itemCount);
                     clearCartAfterSubmission();
                     if (!queued) {
                         applyHubPrices(receiptCart, result.getSale());
                     }
                     printReceipt(receiptCart, reference, customerName, paymentMethod,
-                            queued, queued ? null : result.getSale().totalAmount);
-                    if (queued) {
+                            queued, queued ? null : result.getSale().totalAmount,
+                            payment == null ? null : payment.paymentLink);
+                    if (payment != null) {
+                        showSuccessNotification(paymentMethod + " payment received. Reference: "
+                                + reference);
+                    } else if (queued) {
                         showWarningNotification("Sale saved on this terminal and pending Hub sync. "
                                 + saleSubmissionService.pendingCount() + " sale(s) awaiting connection.");
                     } else {
@@ -291,12 +334,40 @@ public class Cart extends JPanel {
         cmdPay.setEnabled(true);
     }
 
+    /**
+     * Runs the gateway payment for a sale Hub has already recorded.
+     *
+     * <p>Never returns null: every path that cannot charge reports why, so the caller records the
+     * order as unpaid instead of printing a receipt that implies the customer paid.
+     */
+    private PaymentDialog.Result takeGatewayPayment(HubPaymentCapabilities.Provider provider,
+            String saleRequestId, boolean queued) {
+        if (queued) {
+            // Nothing on the Hub to attach a payment to yet, and charging against a sale that only
+            // exists on this terminal would leave the two disagreeing about what was collected.
+            return PaymentDialog.Result.notPaid(provider.id,
+                    "the sale has not reached the Hub yet, so " + provider.label()
+                            + " could not be charged");
+        }
+        if (hubClient == null || accessToken == null) {
+            return PaymentDialog.Result.notPaid(provider.id,
+                    "the Hub session is not ready, so no payment could be taken");
+        }
+        return PaymentDialog.collect(
+                javax.swing.SwingUtilities.getWindowAncestor(this) instanceof java.awt.Frame frame
+                        ? frame : null,
+                hubClient, accessToken, saleRequestId, provider.id, provider.label());
+    }
+
     private void printReceipt(Models.Cart receiptCart, String reference, String customerName,
-            String paymentMethod, boolean pendingSync, Double totalAmount) {
+            String paymentMethod, boolean pendingSync, Double totalAmount, String paymentLink) {
         new Thread(() -> {
             try {
+                // Two different codes: the order code a scanner gun reads to clear this order, and
+                // the gateway link that only exists when money moved through a gateway.
                 ReceiptPrinter receiptPrinter = new ReceiptPrinter(receiptCart, reference, shopProfile,
-                        customerName, paymentMethod, pendingSync, totalAmount);
+                        customerName, paymentMethod, pendingSync, totalAmount,
+                        OrderQr.encode(reference), paymentLink);
                 receiptPrinter.printReceipt();
             } catch (Exception e) {
                 logger.warn("Receipt printing failed", e);
@@ -305,7 +376,10 @@ public class Cart extends JPanel {
         }, "kotahub-receipt-print").start();
     }
 
-    public void initializeRuntime(HubSession session, SaleSubmissionService saleSubmissionService) {
+    public void initializeRuntime(HubApiClient client, HubSession session,
+            SaleSubmissionService saleSubmissionService) {
+        this.hubClient = client;
+        this.accessToken = session.getAccessToken();
         this.shopProfile = session.getShopProfile();
         this.saleSubmissionService = saleSubmissionService;
         removeScrollPaneBorders();
@@ -321,8 +395,30 @@ public class Cart extends JPanel {
         cmdCustomer.setText(Objects.requireNonNull(name, "Customer name cannot be null"));
     }
 
+    /**
+     * The payment method as it should be written down.
+     *
+     * <p>Cash is the plain string; a gateway contributes its display name, which is what belongs on
+     * a receipt and in the Hub's payment_method column.
+     */
     public String getPaymentMethod() {
-        return (String) cmdPaymentMethod.getSelectedItem();
+        String selected = (String) cmdPaymentMethod.getSelectedItem();
+        return selected == null ? PAYMENT_CASH : selected;
+    }
+
+    /**
+     * The gateway behind the selected payment method, or null when the operator records the payment
+     * by hand.
+     *
+     * <p>Cash is the till's default and needs no gateway. Every other entry in the list was put
+     * there because the Hub said this shop is configured to charge through it.
+     */
+    private HubPaymentCapabilities.Provider selectedProvider() {
+        int index = cmdPaymentMethod.getSelectedIndex();
+        if (index < 0 || index >= paymentProviders.size()) {
+            return null;
+        }
+        return paymentProviders.get(index);
     }
 
     private String getCurrentTime() {
@@ -343,9 +439,47 @@ public class Cart extends JPanel {
         }
     }
 
+    /**
+     * Rebuilds the payment list from what the Hub says this shop can actually do.
+     *
+     * <p>Cash is always first because it always works. Gateway methods appear only when the Hub
+     * reports an integrated provider with a stored key - offering a button that would fail is worse
+     * than not offering it, and the cashier cannot tell the difference until the customer is waiting.
+     */
     private void initializePaymentMethods() {
+        String previous = getPaymentMethod();
         cmdPaymentMethod.removeAllItems();
+        paymentProviders.clear();
+
+        // Cash is index 0 and always present: it always works, so the till can always trade.
         cmdPaymentMethod.addItem(PAYMENT_CASH);
+        paymentProviders.add(null);
+
+        if (hubClient == null || accessToken == null) {
+            return;
+        }
+        try {
+            HubPaymentCapabilities capabilities =
+                    hubClient.getPaymentCapabilities(accessToken, "DESKTOP");
+            for (HubPaymentCapabilities.Provider provider : capabilities.chargeable()) {
+                cmdPaymentMethod.addItem(provider.label());
+                paymentProviders.add(provider);
+            }
+            if (!capabilities.canCharge()) {
+                logger.info("Gateway payments unavailable for this shop: {}", capabilities.reason);
+            }
+        } catch (HubApiException e) {
+            // Cash still works, so a Hub hiccup must not block the till from trading.
+            logger.warn("Could not load payment methods from Hub", e);
+        }
+
+        int keep = cmdPaymentMethod.getItemCount() - 1;
+        for (int index = 1; index <= keep; index++) {
+            if (previous != null && previous.equals(cmdPaymentMethod.getItemAt(index))) {
+                cmdPaymentMethod.setSelectedIndex(index);
+                break;
+            }
+        }
     }
 
     private void addOrderToUI(String orderNumber, String customerName,

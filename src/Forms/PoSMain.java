@@ -8,6 +8,7 @@ import Models.Product;
 import SwingComponents.ScrollBar;
 import SwingItem.Cart;
 import SwingItem.Item;
+import api.HubApiClient;
 import api.HubSession;
 import api.SaleSubmissionService;
 import java.awt.Component;
@@ -34,11 +35,12 @@ public class PoSMain extends javax.swing.JPanel{
      private final Cart cartReference; // This should reference the actual cart component
   
      
-    public PoSMain(HubSession session, SaleSubmissionService saleSubmissionService) {
+    public PoSMain(HubApiClient client, HubSession session,
+            SaleSubmissionService saleSubmissionService) {
         initComponents();
         scroll.setVerticalScrollBar(new ScrollBar());
          removeScrollPaneBorders();
-         cart1.initializeRuntime(session, saleSubmissionService);
+         cart1.initializeRuntime(client, session, saleSubmissionService);
          cart1.setOrderPanel(orderPanel1);
       this.cartReference = cart1;
     }

@@ -32,11 +32,13 @@ public class POS extends javax.swing.JPanel {
     private Animator animator;
     private Point animatePoint;
     private Product itemSelected;
+    private final HubApiClient client;
     private final HubSession session;
     private final HubProductRepository productRepository;
     private final SaleSubmissionService saleSubmissionService;
     private static POS currentInstance;
     public POS(HubApiClient client, HubSession session, SaleSubmissionService saleSubmissionService) {
+        this.client = client;
         this.session = session;
         this.productRepository = new HubProductRepository(client);
         this.saleSubmissionService = saleSubmissionService;
@@ -78,7 +80,7 @@ public class POS extends javax.swing.JPanel {
         animator.setAcceleration(.5f);
         animator.setDeceleration(.5f);
         
-        home = new PoSMain(session, saleSubmissionService);
+        home = new PoSMain(client, session, saleSubmissionService);
         home.setOnItemClick(this::handleItemClick); 
         
         mainPanel.setLayout(new BorderLayout());

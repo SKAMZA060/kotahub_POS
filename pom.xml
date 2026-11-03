@@ -33,6 +33,13 @@
             <artifactId>gson</artifactId>
             <version>2.4</version>
         </dependency>
+        <!-- Draws the two codes on a receipt: the payment code the Hub returns, and the order code
+             a scanner gun reads back to clear a finished order off the till. -->
+        <dependency>
+            <groupId>com.google.zxing</groupId>
+            <artifactId>core</artifactId>
+            <version>3.5.3</version>
+        </dependency>
         <dependency>
             <groupId>net.java.dev.timingframework</groupId>
             <artifactId>timingframework</artifactId>

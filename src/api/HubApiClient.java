@@ -110,6 +110,82 @@ public final class HubApiClient {
         }
     }
 
+    // ------------------------------------------------------------------ payments
+    //
+    // The till asks Hub to start a payment and receives a string to draw as a code. Hub is the only
+    // party that holds the merchant's gateway key, so nothing below accepts or returns a secret.
+
+    /** What this shop can charge right now, so the till never offers a method that cannot work. */
+    public HubPaymentCapabilities getPaymentCapabilities(String token, String channel)
+            throws HubApiException {
+        String encoded = URLEncoder.encode(channel, StandardCharsets.UTF_8).replace("+", "%20");
+        String body = request("GET",
+                "/api/desktop/payments/capabilities?channel=" + encoded, null, token);
+        try {
+            HubPaymentCapabilities capabilities = GSON.fromJson(body, HubPaymentCapabilities.class);
+            return capabilities == null ? new HubPaymentCapabilities() : capabilities;
+        } catch (RuntimeException e) {
+            throw new HubApiException("Hub returned invalid payment capabilities", 502, true);
+        }
+    }
+
+    /**
+     * Starts a payment for a sale that is already recorded.
+     *
+     * @param saleRequestId the idempotency key the sale was submitted with; the Hub reads the amount
+     *     from that sale, never from this client
+     */
+    public HubPaymentIntent createPaymentIntent(String token, String saleRequestId, String provider,
+            String channel) throws HubApiException {
+        JsonObject payload = new JsonObject();
+        payload.addProperty("saleRequestId", saleRequestId);
+        payload.addProperty("provider", provider);
+        payload.addProperty("channel", channel);
+        payload.addProperty("clientIntentId", java.util.UUID.randomUUID().toString());
+        return parsePaymentIntent(
+                request("POST", "/api/desktop/payments/intents", payload.toString(), token));
+    }
+
+    /** Current state of one payment. Terminal states never change once reached. */
+    public HubPaymentIntent getPaymentIntent(String token, long intentId) throws HubApiException {
+        return parsePaymentIntent(
+                request("GET", "/api/desktop/payments/intents/" + intentId, null, token));
+    }
+
+    /** Abandons a payment the customer walked away from, so it stops holding an intent open. */
+    public void cancelPaymentIntent(String token, long intentId) throws HubApiException {
+        request("POST", "/api/desktop/payments/intents/" + intentId + "/cancel", "{}", token);
+    }
+
+    /**
+     * Records that a person checked the payment at the gateway and it went through.
+     *
+     * <p>Only used for an unsigned code, where nothing arrives to confirm it. The reason is required
+     * and stored, because "I checked" is a claim that has to outlive the shift.
+     */
+    public HubPaymentIntent confirmPaymentManually(String token, long intentId, String reason)
+            throws HubApiException {
+        JsonObject payload = new JsonObject();
+        payload.addProperty("reason", reason);
+        return parsePaymentIntent(request("POST",
+                "/api/desktop/payments/intents/" + intentId + "/confirm-manual",
+                payload.toString(), token));
+    }
+
+    private static HubPaymentIntent parsePaymentIntent(String body) throws HubApiException {
+        try {
+            HubPaymentIntent intent = GSON.fromJson(body, HubPaymentIntent.class);
+            if (intent == null || intent.id == null) {
+                throw new HubApiException("Hub returned an incomplete payment", 502, true);
+            }
+            return intent;
+        } catch (HubApiException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new HubApiException("Hub returned an invalid payment", 502, true);
+        }
+    }
+
     // ------------------------------------------------------------------ food service
     //
     // Everything below needs the Hub to have food service enabled for this shop. The Hub enforces
