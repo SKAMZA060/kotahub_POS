@@ -28,21 +28,33 @@ if [ -z "${JAVA_HOME:-}" ]; then
         fi
     done
 fi
-JPACKAGE="${JAVA_HOME:+$JAVA_HOME/bin/}jpackage"
-MVN="${JAVA_HOME:+JAVA_HOME=$JAVA_HOME }mvn"
-
-if ! command -v "$(basename "$JPACKAGE")" >/dev/null 2>&1 && [ ! -x "$JPACKAGE" ]; then
+if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/jpackage" ]; then
+    JPACKAGE="$JAVA_HOME/bin/jpackage"
+elif command -v jpackage >/dev/null 2>&1; then
+    JPACKAGE=jpackage
+else
     echo "jpackage not found. Install a JDK 25 (it ships jpackage) and set JAVA_HOME." >&2
     exit 1
 fi
 
+# Fall back to whatever `java`/`mvn` resolve to when no JAVA_HOME was found; setup-java in CI
+# always sets one, so this only matters for a hand-run build.
+export PATH="${JAVA_HOME:+$JAVA_HOME/bin:}$PATH"
+
 echo "==> Building the shaded application jar"
-JAVA_HOME="${JAVA_HOME:-}" PATH="${JAVA_HOME:+$JAVA_HOME/bin:}$PATH" mvn -q clean package
+mvn -B -q clean package
 
 rm -rf build/stage dist
 mkdir -p build/stage dist
+# Resolve the shaded jar rather than assuming pom.xml's version equals $VERSION: CI passes the
+# release version, which is deliberately decoupled from the artifact version.
+JAR="$(find target -maxdepth 1 -name 'kotahub-*.jar' \
+    ! -name 'original-*' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -1)"
+[ -n "$JAR" ] || { echo "No shaded jar in target/ - did mvn package run?" >&2; exit 1; }
+JAR_NAME="$(basename "$JAR")"
+echo "    using $JAR_NAME"
 # Only the shaded jar: jpackage treats every jar in --input as part of the app.
-cp "target/kotahub-$VERSION.jar" build/stage/
+cp "$JAR" build/stage/
 
 case "$(uname -s)" in
     Linux)
@@ -54,7 +66,7 @@ case "$(uname -s)" in
             --name "$APP_NAME" \
             --app-version "$VERSION" \
             --input build/stage \
-            --main-jar "kotahub-$VERSION.jar" \
+            --main-jar "$JAR_NAME" \
             --main-class Main.Main \
             --icon "$ICON" \
             --dest dist \
@@ -74,7 +86,7 @@ case "$(uname -s)" in
             --name "$APP_NAME" \
             --app-version "$VERSION" \
             --input build/stage \
-            --main-jar "kotahub-$VERSION.jar" \
+            --main-jar "$JAR_NAME" \
             --main-class Main.Main \
             --icon packaging/kotahub.ico \
             --dest dist \
@@ -89,7 +101,7 @@ case "$(uname -s)" in
             --name "$APP_NAME" \
             --app-version "$VERSION" \
             --input build/stage \
-            --main-jar "kotahub-$VERSION.jar" \
+            --main-jar "$JAR_NAME" \
             --main-class Main.Main \
             --icon packaging/kotahub.ico \
             --dest dist \

@@ -1,0 +1,175 @@
+name: Package desktop client
+
+# Windows installers cannot be cross-built from Linux: jpackage needs the target platform and the
+# .msi needs the WiX toolset. So each OS is built on its own runner, and a third job stitches the
+# results into a GitHub Release.
+#
+# The release filenames are not cosmetic. Hub's /download page signs URLs for an exact allow-list
+# (see DownloadAllowList in the hub repo), so the `release` job renames jpackage's output to the
+# published names. Getting that wrong builds successfully and 404s for every visitor.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "App version, e.g. 1.0.0"
+        required: true
+        default: "1.0.0"
+      publish_release:
+        description: "Create a GitHub Release with the installers attached"
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  # One place decides the version. Reading it per-job let a tag push publish v1.2.0 binaries
+  # labelled 1.0.0, because `github.event.inputs.version` is empty on a tag.
+  prepare:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+      - id: version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -eu
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            version="$INPUT_VERSION"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            version="${REF_NAME#v}"
+          else
+            version="1.0.0"
+          fi
+          case "$version" in
+            *[!0-9.]*|"") echo "Not a version: '$version'" >&2; exit 1 ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$REF_TYPE" = "tag" ] || [ "${{ github.event.inputs.publish_release }}" = "true" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Building $version"
+
+  linux:
+    name: Linux (.deb)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+
+      # jpackage shells out to fakeroot/dpkg-deb to assemble the .deb.
+      - name: Install packaging tools
+        run: sudo apt-get update && sudo apt-get install -y fakeroot
+
+      # The version is passed explicitly: it is the release version, which is independent of the
+      # version baked into pom.xml.
+      - name: Build installer
+        env:
+          KOTAHUB_VERSION: ${{ needs.prepare.outputs.version }}
+        run: ./package.sh
+
+      - name: Verify the expected artifact exists
+        run: |
+          set -eu
+          expected="dist/kotahub_${{ needs.prepare.outputs.version }}_amd64.deb"
+          test -f "$expected" || { echo "Expected $expected"; ls -l dist; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kotahub-linux
+          path: dist/kotahub_${{ needs.prepare.outputs.version }}_amd64.deb
+          if-no-files-found: error
+
+  windows:
+    name: Windows (.msi)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+
+      - name: Install WiX Toolset (required for .msi)
+        run: choco install wixtoolset --no-progress -y
+
+      - name: Build installer
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Version "${{ needs.prepare.outputs.version }}"
+
+      - name: Verify the expected artifact exists
+        shell: pwsh
+        run: |
+          $expected = "dist\kotahub_${{ needs.prepare.outputs.version }}_win64.msi"
+          if (-not (Test-Path $expected)) {
+            Get-ChildItem dist | Select-Object Name
+            throw "Expected $expected"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kotahub-windows
+          path: dist/kotahub_${{ needs.prepare.outputs.version }}_win64.msi
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [prepare, linux, windows]
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Collect installers and checksums
+        run: |
+          set -eu
+          mkdir -p publish
+          find artifacts -type f \( -name '*.deb' -o -name '*.msi' \) -exec mv {} publish/ \;
+          cd publish
+          # A shop can check the file arrived intact; a truncated 41 MB download otherwise looks
+          # like a corrupt installer with no way to tell.
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.prepare.outputs.version }}
+          name: Kotahub ${{ needs.prepare.outputs.version }}
+          draft: true
+          generate_release_notes: true
+          body: |
+            Kotahub kitchen point of sale, version ${{ needs.prepare.outputs.version }}.
+
+            Both installers bundle their own Java runtime, so no Java installation is needed.
+
+            | OS | File |
+            |---|---|
+            | Ubuntu / Debian | `kotahub_${{ needs.prepare.outputs.version }}_amd64.deb` |
+            | Windows 10/11 | `kotahub_${{ needs.prepare.outputs.version }}_win64.msi` |
+
+            Upload these to the Hub bucket with the exact filenames above so `/download` can serve them.
+          files: publish/*
+          fail_on_unmatched_files: true
