@@ -228,9 +228,9 @@ public class POS extends javax.swing.JPanel {
         animator.addTarget(new TimingTargetAdapter() {
             @Override
             public void end() {
-                // The item has arrived. Leaving it set kept a full-size copy of the photo painted
-                // over the order list, the products grid and the cart for the rest of the session.
-                mainPanel.setImage(null);
+                // The item has landed and stays: the left column is the selected-item view, so the
+                // picture resting there is the point of the animation, not a leftover. It is
+                // replaced when the next item is tapped.
                 mainPanel.repaint();
             }
         });
@@ -253,7 +253,7 @@ public class POS extends javax.swing.JPanel {
     private void handleItemClick(Product product) {
         Component itemComponent = findComponentForProduct(product);
         if (itemComponent != null) {
-            aimAtCart();
+            aimAtItemStage();
             if (itemSelected != product) {
                 if (animator == null || !animator.isRunning()) {
                     itemSelected = product;
@@ -274,24 +274,29 @@ public class POS extends javax.swing.JPanel {
     }
 
     /**
-     * Points the fly-to-cart animation at the cart.
+     * Aims the flight at the item stage: the left column, where the selected item is shown large.
      *
-     * <p>Without this it travelled from the tapped tile to the window's top-left corner, because the
-     * target was a default that nothing ever set - so the item appeared to fly off the screen instead
-     * of into the order.
+     * <p>Measured from the live component rather than fixed numbers, so the picture lands in the
+     * column at any window size instead of drifting to the window corner.
      */
-    private void aimAtCart() {
-        if (home == null || home.getCartPanel() == null) {
+    private void aimAtItemStage() {
+        if (home == null || home.getOrdersCard() == null) {
             return;
         }
-        java.awt.Component cart = home.getCartPanel();
-        if (cart.getWidth() <= 0) {
+        java.awt.Component stage = home.getOrdersCard();
+        if (stage.getWidth() <= 0 || stage.getHeight() <= 0) {
             return;
         }
-        Point target = SwingUtilities.convertPoint(cart, 0, 0, mainPanel);
-        mainPanel.setTargetLocation(new Point(
-                target.x + cart.getWidth() / 2 - 40, target.y + 40));
-        mainPanel.setTargetSize(new Dimension(80, 80));
+        Point origin = SwingUtilities.convertPoint(stage, 0, 0, mainPanel);
+
+        // Inset so the picture sits inside the card rather than bleeding over its rounded edge, and
+        // shorter than the column so the order list underneath stays readable - the item is the
+        // headline of that column, not a lid over it.
+        int inset = 12;
+        int width = Math.max(120, stage.getWidth() - inset * 2);
+        int height = Math.min(Math.round(width * 0.95f), stage.getHeight() - inset * 2);
+        mainPanel.setTargetLocation(new Point(origin.x + inset, origin.y + inset));
+        mainPanel.setTargetSize(new Dimension(width, Math.max(90, height)));
     }
 
  private void addData() {

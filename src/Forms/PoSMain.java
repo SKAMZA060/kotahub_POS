@@ -52,8 +52,8 @@ public class PoSMain extends javax.swing.JPanel{
      */
     private javax.swing.JPanel productsBody;
 
-    /** The big preview of the last item tapped. Null until the layout is built. */
-    private Forms.ItemPreview itemPreview;
+    /** The left column. The fly animation lands on it, so its bounds are the item's resting area. */
+    private javax.swing.JPanel ordersCard;
 
     private final JLabel emptyProducts = new JLabel(
             "<html><div style='text-align:center;'>No items on this terminal yet.<br>"
@@ -84,22 +84,14 @@ public class PoSMain extends javax.swing.JPanel{
         setBackground(Theme.SURFACE);
         setBorder(BorderFactory.createEmptyBorder(14, 16, 16, 16));
 
-        // The left column is two cards: the tapped item at the top, where its photo can be seen at a
-        // useful size, and the order list underneath. The list used to have the whole column, which
-        // left a tap with no confirmation beyond a 150px tile changing border.
-        JPanel leftColumn = new JPanel(new BorderLayout(0, 12));
-        leftColumn.setOpaque(false);
-        leftColumn.setPreferredSize(new Dimension(300, 0));
-
-        itemPreview = new ItemPreview(this::addPreviewedToOrder);
-        leftColumn.add(itemPreview, BorderLayout.NORTH);
-
-        JPanel ordersCard = Theme.card();
+        // The left column belongs to the tapped item: the fly-to-cart animation lands here and the
+        // picture stays, which is the large view of whatever was selected. The order list sits
+        // underneath it, so the column is the item first and the orders second.
+        ordersCard = Theme.card();
         ordersCard.setLayout(new BorderLayout());
-        ordersCard.setBorder(BorderFactory.createEmptyBorder(12, 14, 12, 14));
+        ordersCard.setPreferredSize(new Dimension(300, 0));
         orderPanel1.setOpaque(false);
         ordersCard.add(orderPanel1, BorderLayout.CENTER);
-        leftColumn.add(ordersCard, BorderLayout.CENTER);
 
         JPanel productsCard = Theme.card();
         productsCard.setLayout(new BorderLayout(0, 10));
@@ -130,7 +122,7 @@ public class PoSMain extends javax.swing.JPanel{
         cart1.setPreferredSize(new Dimension(330, 0));
         cart1.setMinimumSize(new Dimension(320, 0));
 
-        add(leftColumn, BorderLayout.WEST);
+        add(ordersCard, BorderLayout.WEST);
         add(productsCard, BorderLayout.CENTER);
         add(cart1, BorderLayout.EAST);
         revalidate();
@@ -158,9 +150,6 @@ public class PoSMain extends javax.swing.JPanel{
      // Set the click consumer for selection animation
         item.setOnItemClick(product -> {
             setSelected(item);
-            if (itemPreview != null) {
-                itemPreview.showProduct(data);
-            }
            // Also trigger the animation in the main POS class
             if (onItemClick != null) {
                 onItemClick.accept(product);
@@ -171,22 +160,6 @@ public class PoSMain extends javax.swing.JPanel{
         panelItem.repaint();
         panelItem.revalidate();
         refreshEmptyState();
-    }
-
-    /**
-     * Adds the item shown in the preview to the order.
-     *
-     * <p>Delegates to the tile's own action so there is one add-to-cart path. A second implementation
-     * here would be a second set of stock and price rules to keep in step.
-     */
-    private void addPreviewedToOrder(Product product) {
-        for (Component component : panelItem.getComponents()) {
-            if (component instanceof Item item && product.equals(item.getData())) {
-                item.performAddToCart();
-                setSelected(item);
-                return;
-            }
-        }
     }
 
  public void setSelected(Component item) {
@@ -205,13 +178,14 @@ public class PoSMain extends javax.swing.JPanel{
     }
 
     /**
-     * The cart panel, so a caller can aim an animation at where the item is going.
+     * Where a tapped item comes to rest: the whole left column.
      *
-     * <p>Not a styling detail: the fly-to-cart animation used to end wherever the default target
-     * happened to be, which was the top-left corner of the window.
+     * <p>This is the stage the fly-to-cart animation lands on, so it is the area that shows the
+     * selected item large. Reported as a component rather than a rectangle because the caller needs
+     * it in its own coordinate space, and that differs from this panel's.
      */
-    public SwingItem.Cart getCartPanel() {
-        return cart1;
+    public javax.swing.JComponent getOrdersCard() {
+        return ordersCard;
     }
 
   public Point getPanelItemLocation() {
