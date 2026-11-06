@@ -263,7 +263,10 @@ public class POS extends javax.swing.JPanel {
                         // paints an empty rectangle over the screen.
                         return;
                     }
+                    // The flying thing is a preview card, so it carries the caption with it.
                     mainPanel.setImage(product.getImage());
+                    mainPanel.setCaption(product.getProductName(),
+                            String.format("R%.2f", product.getProductPrice()));
                     mainPanel.setImageLocation(animatePoint);
                     mainPanel.setImageSize(new Dimension(180, 120));
                     mainPanel.repaint();
