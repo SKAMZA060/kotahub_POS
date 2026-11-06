@@ -145,6 +145,16 @@ public class Item extends PanelRound {
     public Swing.Button getAddCartButton() {
         return cmdAddCart;
     }
+
+    /**
+     * Runs the tile's own add-to-cart action.
+     *
+     * <p>Exposed so the preview panel can add an item without duplicating the stock and price rules
+     * that live in this button's listener. Does exactly what a tap on the tile's button does.
+     */
+    public void performAddToCart() {
+        cmdAddCart.doClick();
+    }
     
     public void setCartReference(Cart cart) {
         this.cartReference = cart;

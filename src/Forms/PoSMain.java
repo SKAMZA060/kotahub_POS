@@ -52,6 +52,9 @@ public class PoSMain extends javax.swing.JPanel{
      */
     private javax.swing.JPanel productsBody;
 
+    /** The big preview of the last item tapped. Null until the layout is built. */
+    private Forms.ItemPreview itemPreview;
+
     private final JLabel emptyProducts = new JLabel(
             "<html><div style='text-align:center;'>No items on this terminal yet.<br>"
             + "Add them to your Hub catalogue and they appear here.</div></html>");
@@ -81,11 +84,22 @@ public class PoSMain extends javax.swing.JPanel{
         setBackground(Theme.SURFACE);
         setBorder(BorderFactory.createEmptyBorder(14, 16, 16, 16));
 
+        // The left column is two cards: the tapped item at the top, where its photo can be seen at a
+        // useful size, and the order list underneath. The list used to have the whole column, which
+        // left a tap with no confirmation beyond a 150px tile changing border.
+        JPanel leftColumn = new JPanel(new BorderLayout(0, 12));
+        leftColumn.setOpaque(false);
+        leftColumn.setPreferredSize(new Dimension(300, 0));
+
+        itemPreview = new ItemPreview(this::addPreviewedToOrder);
+        leftColumn.add(itemPreview, BorderLayout.NORTH);
+
         JPanel ordersCard = Theme.card();
         ordersCard.setLayout(new BorderLayout());
-        ordersCard.setPreferredSize(new Dimension(300, 0));
+        ordersCard.setBorder(BorderFactory.createEmptyBorder(12, 14, 12, 14));
         orderPanel1.setOpaque(false);
         ordersCard.add(orderPanel1, BorderLayout.CENTER);
+        leftColumn.add(ordersCard, BorderLayout.CENTER);
 
         JPanel productsCard = Theme.card();
         productsCard.setLayout(new BorderLayout(0, 10));
@@ -116,7 +130,7 @@ public class PoSMain extends javax.swing.JPanel{
         cart1.setPreferredSize(new Dimension(330, 0));
         cart1.setMinimumSize(new Dimension(320, 0));
 
-        add(ordersCard, BorderLayout.WEST);
+        add(leftColumn, BorderLayout.WEST);
         add(productsCard, BorderLayout.CENTER);
         add(cart1, BorderLayout.EAST);
         revalidate();
@@ -144,6 +158,9 @@ public class PoSMain extends javax.swing.JPanel{
      // Set the click consumer for selection animation
         item.setOnItemClick(product -> {
             setSelected(item);
+            if (itemPreview != null) {
+                itemPreview.showProduct(data);
+            }
            // Also trigger the animation in the main POS class
             if (onItemClick != null) {
                 onItemClick.accept(product);
@@ -154,6 +171,22 @@ public class PoSMain extends javax.swing.JPanel{
         panelItem.repaint();
         panelItem.revalidate();
         refreshEmptyState();
+    }
+
+    /**
+     * Adds the item shown in the preview to the order.
+     *
+     * <p>Delegates to the tile's own action so there is one add-to-cart path. A second implementation
+     * here would be a second set of stock and price rules to keep in step.
+     */
+    private void addPreviewedToOrder(Product product) {
+        for (Component component : panelItem.getComponents()) {
+            if (component instanceof Item item && product.equals(item.getData())) {
+                item.performAddToCart();
+                setSelected(item);
+                return;
+            }
+        }
     }
 
  public void setSelected(Component item) {
