@@ -53,7 +53,7 @@ public final class ProductImageProvider {
 
         Path cacheFile;
         try {
-            cacheFile = CACHE_DIR.resolve(hash(imageUrl) + ".img");
+            cacheFile = CACHE_DIR.resolve(cacheKey(uri) + ".img");
             if (Files.isRegularFile(cacheFile)) {
                 BufferedImage cached = ImageIO.read(cacheFile.toFile());
                 if (cached != null) {
@@ -70,7 +70,7 @@ public final class ProductImageProvider {
                 .header("Accept", "image/*")
                 .GET()
                 .build();
-        Path destination = CACHE_DIR.resolve(hash(imageUrl) + ".img");
+        Path destination = CACHE_DIR.resolve(cacheKey(uri) + ".img");
         HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
                 .thenAccept(response -> {
                     if (response.statusCode() < 200 || response.statusCode() >= 300) {
@@ -90,12 +90,44 @@ public final class ProductImageProvider {
                         Path temporary = destination.resolveSibling(destination.getFileName() + ".tmp");
                         Files.write(temporary, bytes);
                         Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING);
+                        pruneCache();
                         deliver(product, onLoaded, new ImageIcon(image));
                     } catch (IOException ignored) {
                         // Missing images should never block product sales.
                     }
                 })
                 .exceptionally(error -> null);
+    }
+
+    /** How many downloaded photos to keep. Beyond this the oldest are discarded. */
+    private static final int MAX_CACHED_IMAGES = 300;
+
+    /**
+     * Keeps the on-disk cache bounded.
+     *
+     * <p>Every replaced photo gets a new object name and therefore a new file, so without this the
+     * cache grows for the life of the till. Best-effort: failing to prune must never stop a sale.
+     */
+    private static void pruneCache() {
+        try (var files = Files.list(CACHE_DIR)) {
+            var images = files.filter(Files::isRegularFile)
+                    .sorted(java.util.Comparator.comparingLong(ProductImageProvider::lastModified)
+                            .reversed())
+                    .toList();
+            for (int i = MAX_CACHED_IMAGES; i < images.size(); i++) {
+                Files.deleteIfExists(images.get(i));
+            }
+        } catch (IOException ignored) {
+            // A cache that cannot be pruned is still a working cache.
+        }
+    }
+
+    private static long lastModified(Path file) {
+        try {
+            return Files.getLastModifiedTime(file).toMillis();
+        } catch (IOException e) {
+            return 0L;
+        }
     }
 
     private static void deliver(Product product, Consumer<Icon> callback, Icon icon) {
@@ -105,6 +137,23 @@ public final class ProductImageProvider {
                 callback.accept(icon);
             }
         });
+    }
+
+    /**
+     * The name a downloaded photo is cached under.
+     *
+     * <p>Derived from the object the URL points at, not from the URL itself. Photos are presigned, so
+     * the query string carries a fresh signature and expiry on every request: hashing the whole URL
+     * produced a different name each time, which meant the cache never hit and the same picture was
+     * downloaded again on every launch.
+     *
+     * <p>Keying on host and path makes the two cases behave correctly - an unchanged photo is reused
+     * from disk, and a replaced photo has a new object name and is therefore fetched again.
+     */
+    static String cacheKey(URI uri) {
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(java.util.Locale.ROOT);
+        String path = uri.getPath() == null ? "" : uri.getPath();
+        return hash(host + path);
     }
 
     private static String hash(String value) {
