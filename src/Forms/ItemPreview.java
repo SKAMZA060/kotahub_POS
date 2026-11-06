@@ -46,7 +46,12 @@ public final class ItemPreview extends JPanel {
     private static final int DURATION_MS = 220;
 
     private static final int PADDING = 14;
-    private static final int IMAGE_HEIGHT = 132;
+
+    /** Room reserved under the photo for the name, category, price and the button. */
+    private static final int TEXT_BLOCK = 112;
+
+    /** Below this the photo stops being a photo; the text block gives way instead. */
+    private static final int MIN_IMAGE_HEIGHT = 84;
 
     private final transient Timer animator;
     private final Consumer<Product> onAddToOrder;
@@ -175,30 +180,40 @@ public final class ItemPreview extends JPanel {
                 getHeight() / 2);
     }
 
+    /**
+     * Height the photo may occupy: whatever is left after the text block, never less than a usable
+     * strip. Derived rather than fixed, so the same panel fits a short column and a tall one without
+     * the picture spilling past the card.
+     */
+    private int imageHeight() {
+        return Math.max(MIN_IMAGE_HEIGHT, getHeight() - TEXT_BLOCK - PADDING);
+    }
+
     private void paintImage(Graphics2D g) {
         int width = getWidth();
         int x = PADDING;
         int y = PADDING;
         int imageWidth = Math.max(1, width - PADDING * 2);
+        int imageHeight = imageHeight();
 
-        BufferedImage image = imageFor(product, imageWidth, IMAGE_HEIGHT);
+        BufferedImage image = imageFor(product, imageWidth, imageHeight);
         if (image != null) {
             // A rounded clip, so a photo does not square off the card's corners.
             java.awt.Shape clip = new java.awt.geom.RoundRectangle2D.Float(
-                    x, y, imageWidth, IMAGE_HEIGHT, 12, 12);
+                    x, y, imageWidth, imageHeight, 12, 12);
             java.awt.Shape previous = g.getClip();
             g.clip(clip);
-            g.drawImage(image, x, y, imageWidth, IMAGE_HEIGHT, null);
+            g.drawImage(image, x, y, imageWidth, imageHeight, null);
             g.setClip(previous);
         } else {
             g.setColor(Theme.SURFACE);
-            g.fillRoundRect(x, y, imageWidth, IMAGE_HEIGHT, 12, 12);
+            g.fillRoundRect(x, y, imageWidth, imageHeight, 12, 12);
             g.setColor(Theme.MUTED);
             g.setFont(Theme.body(11));
             String none = "No photo";
             FontMetrics metrics = g.getFontMetrics();
             g.drawString(none, x + (imageWidth - metrics.stringWidth(none)) / 2,
-                    y + IMAGE_HEIGHT / 2);
+                    y + imageHeight / 2);
         }
     }
 
@@ -206,7 +221,7 @@ public final class ItemPreview extends JPanel {
         int width = getWidth();
         int x = PADDING;
         int textWidth = Math.max(1, width - PADDING * 2);
-        int y = PADDING + IMAGE_HEIGHT + 20;
+        int y = PADDING + imageHeight() + 20;
 
         g.setColor(Theme.INK);
         g.setFont(Theme.strong(15));

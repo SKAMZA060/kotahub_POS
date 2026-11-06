@@ -120,14 +120,11 @@ public class Item extends PanelRound {
     
     public void setData(Product data) {
         this.data = data;
-        javax.swing.Icon fallback = data.getImage();
-        if (fallback == null) {
-            java.net.URL fallbackUrl = getClass().getResource("/ProductImages/Classic Kota.png");
-            if (fallbackUrl != null) {
-                fallback = new javax.swing.ImageIcon(fallbackUrl);
-            }
-        }
-        pic.setImage(fallback);
+        // No stand-in photo. A hardcoded kota image was drawn for every item that had none, so eggs,
+        // lettuce and ingredients all appeared as the same sandwich - which reads as "the catalogue
+        // is full of kotas" rather than "these items have no photo yet". An item with no photo from
+        // the server shows a neutral placeholder and nothing else.
+        pic.setImage(data.getImage());
         pic.getAccessibleContext().setAccessibleName(data.getProductName() + " product image");
         ProductImageProvider.loadAsync(data, image -> {
             if (this.data == data) {
@@ -193,7 +190,7 @@ public class Item extends PanelRound {
         lbName.setHorizontalAlignment(javax.swing.SwingConstants.LEFT);
         lbName.setText("product Name");
 
-        pic.setImage(new javax.swing.ImageIcon(getClass().getResource("/ProductImages/Classic Kota.png"))); // NOI18N
+        // No design-time photo: whatever Hub sends is the only image this tile ever shows.
 
         cmdAddCart.setBackground(new java.awt.Color(51, 0, 0));
         cmdAddCart.setForeground(new java.awt.Color(255, 102, 51));
