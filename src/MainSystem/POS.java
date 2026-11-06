@@ -213,19 +213,34 @@ public class POS extends javax.swing.JPanel {
         });
     }
     
-    private void initializeAnimation(){
-        animator = PropertySetter.createAnimator(500, mainPanel, "imageLocation", animatePoint, mainPanel.getTargetLocation());
-        animator.addTarget(new PropertySetter(mainPanel, "imageSize", new Dimension(180, 120), mainPanel.getTargetSize()));
+    /**
+     * Runs the item from the tapped tile to the cart.
+     *
+     * <p>Built per click rather than once: a PropertySetter captures its end value when it is
+     * created, so an animator made at startup always flew to wherever the target happened to be
+     * then - the top-left corner of the window - no matter where the cart later sat.
+     */
+    private void startFlyAnimation() {
+        animator = PropertySetter.createAnimator(500, mainPanel, "imageLocation",
+                animatePoint, mainPanel.getTargetLocation());
+        animator.addTarget(new PropertySetter(mainPanel, "imageSize",
+                new Dimension(180, 120), mainPanel.getTargetSize()));
         animator.addTarget(new TimingTargetAdapter() {
             @Override
             public void end() {
-                mainPanel.setImageOld(null);
+                // The item has arrived. Leaving it set kept a full-size copy of the photo painted
+                // over the order list, the products grid and the cart for the rest of the session.
+                mainPanel.setImage(null);
+                mainPanel.repaint();
             }
         });
         animator.setResolution(0);
         animator.setAcceleration(.5f);
         animator.setDeceleration(.5f);
-        
+        animator.start();
+    }
+
+    private void initializeAnimation(){
         header1.configure(session.getShopProfile());
         header1.onSignOff(signOffRequest);
         home = new PoSMain(client, session, saleSubmissionService);
@@ -238,23 +253,45 @@ public class POS extends javax.swing.JPanel {
     private void handleItemClick(Product product) {
         Component itemComponent = findComponentForProduct(product);
         if (itemComponent != null) {
-            if (itemSelected != null) {
-                mainPanel.setImageOld(itemSelected.getImage());
-            }
+            aimAtCart();
             if (itemSelected != product) {
-                if (!animator.isRunning()) {
+                if (animator == null || !animator.isRunning()) {
                     itemSelected = product;
                     animatePoint = getLocationOf(itemComponent);
+                    if (product.getImage() == null) {
+                        // Nothing to carry. A tile with no photo must not start an animation that
+                        // paints an empty rectangle over the screen.
+                        return;
+                    }
                     mainPanel.setImage(product.getImage());
                     mainPanel.setImageLocation(animatePoint);
                     mainPanel.setImageSize(new Dimension(180, 120));
                     mainPanel.repaint();
-                
-                  //  home.setSelected(itemComponent);
-                    animator.start();
+                    startFlyAnimation();
                 }
             }
         }
+    }
+
+    /**
+     * Points the fly-to-cart animation at the cart.
+     *
+     * <p>Without this it travelled from the tapped tile to the window's top-left corner, because the
+     * target was a default that nothing ever set - so the item appeared to fly off the screen instead
+     * of into the order.
+     */
+    private void aimAtCart() {
+        if (home == null || home.getCartPanel() == null) {
+            return;
+        }
+        java.awt.Component cart = home.getCartPanel();
+        if (cart.getWidth() <= 0) {
+            return;
+        }
+        Point target = SwingUtilities.convertPoint(cart, 0, 0, mainPanel);
+        mainPanel.setTargetLocation(new Point(
+                target.x + cart.getWidth() / 2 - 40, target.y + 40));
+        mainPanel.setTargetSize(new Dimension(80, 80));
     }
 
  private void addData() {

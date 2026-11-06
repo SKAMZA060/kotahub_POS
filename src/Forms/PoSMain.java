@@ -204,6 +204,16 @@ public class PoSMain extends javax.swing.JPanel{
         return panelItem;
     }
 
+    /**
+     * The cart panel, so a caller can aim an animation at where the item is going.
+     *
+     * <p>Not a styling detail: the fly-to-cart animation used to end wherever the default target
+     * happened to be, which was the top-left corner of the window.
+     */
+    public SwingItem.Cart getCartPanel() {
+        return cart1;
+    }
+
   public Point getPanelItemLocation() {
         Point p = scroll.getLocation();
         return new Point(p.x, p.y - scroll.getViewport().getViewPosition().y);
