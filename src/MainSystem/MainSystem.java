@@ -51,7 +51,7 @@ public class MainSystem extends JFrame {
 
     /** Tries the key this machine was activated with, without showing the gate first. */
     private void resume(String key) {
-        showGate(key, "Checking the licence on file…");
+        showGate(key, "Checking the licence on file…", false);
         new SwingWorker<HubSession, Void>() {
             @Override
             protected HubSession doInBackground() throws Exception {
@@ -92,11 +92,23 @@ public class MainSystem extends JFrame {
                 + ". The till stays locked until a check succeeds.";
     }
 
+    /**
+     * Shows the licence gate.
+     *
+     * <p>{@code failed} exists because the "key kept for the next attempt" line used to be printed by
+     * every call, including the normal resume while the check is still running. Every launch then
+     * announced a licence failure that had not happened, which is indistinguishable in a terminal
+     * from the real thing and sends whoever reads it looking for a fault that is not there.
+     */
     private void showGate(String rememberedKey, String message) {
+        showGate(rememberedKey, message, true);
+    }
+
+    private void showGate(String rememberedKey, String message, boolean failed) {
         setContentPane(new LicenseGate(hubClient, this::openTerminal, rememberedKey, message));
         revalidate();
         repaint();
-        if (rememberedKey != null) {
+        if (rememberedKey != null && failed) {
             // The check failed: keep the key on file so a renewal is picked up automatically.
             System.out.println("Kotahub: licence check failed, key kept for the next attempt.");
         }
@@ -130,7 +142,7 @@ public class MainSystem extends JFrame {
             terminal.cleanup();
             terminal = null;
         }
-        showGate(null, "Signed off. Enter a licence key to activate this terminal.");
+        showGate(null, "Signed off. Enter a licence key to activate this terminal.", false);
     }
 
     private static String nonBlank(String value, String fallback) {

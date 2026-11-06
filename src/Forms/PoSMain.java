@@ -41,6 +41,16 @@ public class PoSMain extends javax.swing.JPanel{
      
     /** Shown in place of the grid when Hub returns no sellable items, instead of a blank void. */
     private java.awt.CardLayout productsCards;
+    /**
+     * The container the cards belong to.
+     *
+     * <p>Held as a field because {@link #refreshEmptyState()} has to name it. It used to be a local,
+     * so the toggle walked up from {@code scroll} instead and passed the parent of the card panel -
+     * a container that does not own the layout. {@code CardLayout.show} then threw
+     * {@code IllegalArgumentException: wrong parent for CardLayout} on the event thread, which
+     * killed the rest of that update and left the screen half-drawn.
+     */
+    private javax.swing.JPanel productsBody;
 
     private final JLabel emptyProducts = new JLabel(
             "<html><div style='text-align:center;'>No items on this terminal yet.<br>"
@@ -96,7 +106,7 @@ public class PoSMain extends javax.swing.JPanel{
         // Swapped by card rather than hidden: an empty catalogue should read as a state, with the
         // hint where the grid would be, not as a caption pinned to the bottom edge.
         productsCards = new java.awt.CardLayout();
-        JPanel productsBody = new JPanel(productsCards);
+        productsBody = new JPanel(productsCards);
         productsBody.setOpaque(false);
         productsBody.add(scroll, "grid");
         productsBody.add(emptyState, "empty");
@@ -114,16 +124,12 @@ public class PoSMain extends javax.swing.JPanel{
 
     /** Toggles between the product grid and the empty hint after a catalogue load. */
     public void refreshEmptyState() {
-        if (productsCards == null) {
+        if (productsCards == null || productsBody == null) {
             return;
         }
-        java.awt.Container body = scroll.getParent() == null ? null : scroll.getParent().getParent();
-        if (body == null) {
-            return;
-        }
-        productsCards.show(body, panelItem.getComponentCount() == 0 ? "empty" : "grid");
-        body.revalidate();
-        body.repaint();
+        productsCards.show(productsBody, panelItem.getComponentCount() == 0 ? "empty" : "grid");
+        productsBody.revalidate();
+        productsBody.repaint();
     }
 
     public void setOnItemClick(Consumer<Product> onItemClick) {
