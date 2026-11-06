@@ -41,6 +41,13 @@ public class MainPanel extends JPanel {
     private static final int CAPTION_HEIGHT = 46;
     private static final int MIN_CAPTION_HEIGHT = 150;
 
+    /**
+     * Whether the card draws its own surface. In flight it does, because it passes over the grey
+     * background; once it is resting inside the column it must not, because the column is already a
+     * card and a second outline inside it reads as a seam through the middle of the panel.
+     */
+    private boolean framed = true;
+
     private Icon image;
     private String title;
     private String price;
@@ -69,11 +76,58 @@ public class MainPanel extends JPanel {
         repaint();
     }
 
+    /** Draws the card's own surface and outline. Off once the card rests inside another card. */
+    public void setFramed(boolean framed) {
+        this.framed = framed;
+        repaint();
+    }
+
+    public boolean isFramed() {
+        return framed;
+    }
+
     /** The caption under the photo, so the landed card says which item it is and what it costs. */
     public void setCaption(String title, String price) {
         this.title = title;
         this.price = price;
         repaint();
+    }
+
+    /**
+     * The size the landed card should be for {@code photo}, fitted into {@code maxWidth} x
+     * {@code maxHeight}.
+     *
+     * <p>The card takes the photo's own shape rather than a fixed one. A meal photo is usually
+     * portrait, so a landscape card had to crop most of its height away to fill the frame - the top
+     * of the bun and the bread underneath were both sliced off, which is what "the image is not
+     * fitted" looks like. Sizing the frame to the photo means the cover-fit below is an exact fit:
+     * the whole item is shown, nothing is cropped, and no letterbox bands appear.
+     *
+     * <p>Fitted, not stretched, so a wide photo gives a wide card and a tall photo gives a tall one,
+     * and both fit the space they are given.
+     */
+    public Dimension landedSizeFor(Icon photo, int maxWidth, int maxHeight) {
+        int frameWidth = Math.max(1, maxWidth - PADDING * 2);
+        int frameHeight = Math.max(1, maxHeight - PADDING * 2 - CAPTION_HEIGHT);
+        if (photo == null || photo.getIconWidth() <= 0 || photo.getIconHeight() <= 0) {
+            return new Dimension(maxWidth, Math.max(MIN_CAPTION_HEIGHT, maxHeight));
+        }
+
+        double aspect = photo.getIconWidth() / (double) photo.getIconHeight();
+        int photoWidth = frameWidth;
+        int photoHeight = (int) Math.round(photoWidth / aspect);
+        if (photoHeight > frameHeight) {
+            photoHeight = frameHeight;
+            photoWidth = (int) Math.round(photoHeight * aspect);
+        }
+
+        int width = photoWidth + PADDING * 2;
+        // A panorama is wider than any caption needs, so the height floor keeps the caption from
+        // being squeezed out of the card. Past about 3:1 the floor wins and the photo is cropped a
+        // little instead, which is the right trade: no meal photo is that shape.
+        int height = Math.min(maxHeight,
+                Math.max(MIN_CAPTION_HEIGHT, photoHeight + PADDING * 2 + CAPTION_HEIGHT));
+        return new Dimension(Math.min(width, maxWidth), height);
     }
 
     public Point getImageLocation() {
@@ -140,14 +194,17 @@ public class MainPanel extends JPanel {
             Shape previous = g.getClip();
             g.clip(new java.awt.Rectangle(0, 0, getWidth(), getHeight()));
 
-            // Half a pixel in, so a 1px stroke sits inside the card's own bounds rather than
-            // straddling them - the standard way to keep a hairline border crisp.
-            Shape card = new RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, ARC, ARC);
-            g.setColor(Theme.CARD);
-            g.fill(card);
-            g.setColor(Theme.BORDER);
-            g.setStroke(new BasicStroke(1f));
-            g.draw(card);
+            if (framed) {
+                // Half a pixel in, so a 1px stroke sits inside the card's own bounds rather than
+                // straddling them - the standard way to keep a hairline border crisp.
+                Shape card =
+                        new RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, ARC, ARC);
+                g.setColor(Theme.CARD);
+                g.fill(card);
+                g.setColor(Theme.BORDER);
+                g.setStroke(new BasicStroke(1f));
+                g.draw(card);
+            }
 
             boolean caption = height >= MIN_CAPTION_HEIGHT && title != null;
             int photoWidth = Math.max(1, width - PADDING * 2);

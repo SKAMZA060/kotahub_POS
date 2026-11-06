@@ -55,6 +55,18 @@ public class PoSMain extends javax.swing.JPanel{
     /** The left column. The fly animation lands on it, so its bounds are the item's resting area. */
     private javax.swing.JPanel ordersCard;
 
+    /**
+     * The selected-item preview, at the top of the left column.
+     *
+     * <p>It is a real member of the column rather than something painted over it. Painted over, the
+     * card covered the order list - and with the list empty the "No open orders" hint sat centred
+     * under it, so a card tall enough to show a portrait photo whole would have painted straight
+     * over both. As a member it takes its space and the list gets the rest, whatever the window
+     * size and however many orders are waiting.
+     */
+    private final SwingComponents.MainPanel itemPreview = new SwingComponents.MainPanel();
+    private javax.swing.JPanel previewHolder;
+
     private final JLabel emptyProducts = new JLabel(
             "<html><div style='text-align:center;'>No items on this terminal yet.<br>"
             + "Add them to your Hub catalogue and they appear here.</div></html>");
@@ -91,6 +103,23 @@ public class PoSMain extends javax.swing.JPanel{
         ordersCard.setLayout(new BorderLayout());
         ordersCard.setPreferredSize(new Dimension(300, 0));
         orderPanel1.setOpaque(false);
+        // The order panel is a rounded card of its own, but it lives inside the column's card. While
+        // it filled the column the two shapes coincided and the doubling could not be seen; now that
+        // the preview takes the top, the order panel's own rounded top edge shows up as a seam
+        // through the middle of the column. Clearing its surface leaves one continuous card.
+        orderPanel1.setBackgroundColor(new java.awt.Color(0, 0, 0, 0));
+        previewHolder = new JPanel(new BorderLayout());
+        previewHolder.setOpaque(false);
+        // The order panel below pads by 14. The preview card carries 10 of its own, so 4 here puts
+        // the photo's left edge on the same line as the ORDERS heading instead of 8px out.
+        previewHolder.setBorder(BorderFactory.createEmptyBorder(12, 4, 0, 4));
+        // The column is already a card, so the resting preview does not draw a second one.
+        itemPreview.setFramed(false);
+        previewHolder.add(itemPreview, BorderLayout.CENTER);
+        // Hidden until an item is tapped, so an untouched terminal shows the order list at full
+        // height rather than reserving space for a preview that does not exist.
+        previewHolder.setVisible(false);
+        ordersCard.add(previewHolder, BorderLayout.NORTH);
         ordersCard.add(orderPanel1, BorderLayout.CENTER);
 
         JPanel productsCard = Theme.card();
@@ -186,6 +215,56 @@ public class PoSMain extends javax.swing.JPanel{
      */
     public javax.swing.JComponent getOrdersCard() {
         return ordersCard;
+    }
+
+    /**
+     * Shows the tapped item at the top of the left column, or hides it when {@code size} is null.
+     *
+     * <p>The flight animation hands the item over here when it lands: the card the overlay drew and
+     * the card that stays are the same size in the same place, so the handover is invisible.
+     */
+    public void showItemPreview(javax.swing.Icon photo, String title, String price, Dimension size) {
+        if (previewHolder == null) {
+            return;
+        }
+        if (size == null || photo == null) {
+            itemPreview.setImage(null);
+            previewHolder.setVisible(false);
+            previewHolder.setPreferredSize(new Dimension(0, 0));
+        } else {
+            itemPreview.setImage(photo);
+            itemPreview.setCaption(title, price);
+            itemPreview.setImageSize(size);
+            // Centred, so a card narrower than the column (a landscape or very tall photo) sits in
+            // the middle rather than hugging the left edge.
+            itemPreview.setImageLocation(new Point(Math.max(0, (columnWidth() - size.width) / 2), 0));
+            // The holder's own top inset is part of its height, so the card inside it still gets
+            // exactly the size the flight aimed at. Without this the card lost 12px on handover and
+            // visibly shrank the moment it landed.
+            java.awt.Insets insets = previewHolder.getInsets();
+            previewHolder.setPreferredSize(
+                    new Dimension(0, size.height + insets.top + insets.bottom));
+            previewHolder.setVisible(true);
+        }
+        ordersCard.revalidate();
+        ordersCard.repaint();
+    }
+
+    /**
+     * Where the preview sits, so the animation can aim at the exact place the card will end up.
+     *
+     * <p>Laid out by the column even while hidden, which is why the flight can measure it before
+     * anything has been shown.
+     */
+    public javax.swing.JPanel getPreviewHolder() {
+        return previewHolder;
+    }
+
+    /** The width the preview can use: the column minus the holder's own side padding. */
+    private int columnWidth() {
+        int inset = previewHolder == null ? 0
+                : previewHolder.getInsets().left + previewHolder.getInsets().right;
+        return Math.max(0, ordersCard.getWidth() - inset);
     }
 
   public Point getPanelItemLocation() {

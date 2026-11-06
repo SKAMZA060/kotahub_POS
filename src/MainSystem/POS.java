@@ -220,7 +220,7 @@ public class POS extends javax.swing.JPanel {
      * created, so an animator made at startup always flew to wherever the target happened to be
      * then - the top-left corner of the window - no matter where the cart later sat.
      */
-    private void startFlyAnimation() {
+    private void startFlyAnimation(Product product, Dimension landed) {
         animator = PropertySetter.createAnimator(500, mainPanel, "imageLocation",
                 animatePoint, mainPanel.getTargetLocation());
         animator.addTarget(new PropertySetter(mainPanel, "imageSize",
@@ -228,9 +228,13 @@ public class POS extends javax.swing.JPanel {
         animator.addTarget(new TimingTargetAdapter() {
             @Override
             public void end() {
-                // The item has landed and stays: the left column is the selected-item view, so the
-                // picture resting there is the point of the animation, not a leftover. It is
-                // replaced when the next item is tapped.
+                // The item has landed and stays, so the handover goes to the column's own preview
+                // card. That card is the same size in the same place as the one that just flew, so
+                // the swap is invisible - and because it is a real member of the column, the order
+                // list below is pushed down instead of being painted over.
+                home.showItemPreview(product.getImage(), product.getProductName(),
+                        String.format("R%.2f", product.getProductPrice()), landed);
+                mainPanel.setImage(null);
                 mainPanel.repaint();
             }
         });
@@ -253,7 +257,6 @@ public class POS extends javax.swing.JPanel {
     private void handleItemClick(Product product) {
         Component itemComponent = findComponentForProduct(product);
         if (itemComponent != null) {
-            aimAtItemStage();
             if (itemSelected != product) {
                 if (animator == null || !animator.isRunning()) {
                     itemSelected = product;
@@ -269,8 +272,11 @@ public class POS extends javax.swing.JPanel {
                             String.format("R%.2f", product.getProductPrice()));
                     mainPanel.setImageLocation(animatePoint);
                     mainPanel.setImageSize(new Dimension(180, 120));
+                    // Aimed after the photo is known: the card takes that photo's shape, so the
+                    // target cannot be worked out before the item is chosen.
+                    Dimension landed = aimAtItemStage(product);
                     mainPanel.repaint();
-                    startFlyAnimation();
+                    startFlyAnimation(product, landed);
                 }
             }
         }
@@ -279,27 +285,37 @@ public class POS extends javax.swing.JPanel {
     /**
      * Aims the flight at the item stage: the left column, where the selected item is shown large.
      *
-     * <p>Measured from the live component rather than fixed numbers, so the picture lands in the
-     * column at any window size instead of drifting to the window corner.
+     * <p>Measured from the live component rather than fixed numbers, so the card lands in the column
+     * at any window size instead of drifting to the window corner. The card's own shape comes from
+     * the photo, so the whole item is visible; the height is capped so the order list underneath
+     * keeps enough room to be usable rather than being pushed off the bottom of the column.
      */
-    private void aimAtItemStage() {
-        if (home == null || home.getOrdersCard() == null) {
-            return;
+    private Dimension aimAtItemStage(Product product) {
+        if (home == null || home.getOrdersCard() == null || home.getPreviewHolder() == null) {
+            return mainPanel.getTargetSize();
         }
-        java.awt.Component stage = home.getOrdersCard();
-        if (stage.getWidth() <= 0 || stage.getHeight() <= 0) {
-            return;
+        java.awt.Component column = home.getOrdersCard();
+        if (column.getWidth() <= 0 || column.getHeight() <= 0) {
+            return mainPanel.getTargetSize();
         }
-        Point origin = SwingUtilities.convertPoint(stage, 0, 0, mainPanel);
+        Point origin = SwingUtilities.convertPoint(column, 0, 0, mainPanel);
+        java.awt.Insets holder = home.getPreviewHolder().getInsets();
 
-        // Inset so the picture sits inside the card rather than bleeding over its rounded edge, and
-        // shorter than the column so the order list underneath stays readable - the item is the
-        // headline of that column, not a lid over it.
-        int inset = 12;
-        int width = Math.max(120, stage.getWidth() - inset * 2);
-        int height = Math.min(Math.round(width * 0.95f), stage.getHeight() - inset * 2);
-        mainPanel.setTargetLocation(new Point(origin.x + inset, origin.y + inset));
-        mainPanel.setTargetSize(new Dimension(width, Math.max(90, height)));
+        // The orders need room of their own: the column is the item first and the orders second, so
+        // the preview is capped rather than allowed to squeeze the list out of the column.
+        int ordersHeight = 200;
+        int maxWidth = Math.max(120, column.getWidth() - holder.left - holder.right);
+        int maxHeight = Math.max(120,
+                column.getHeight() - holder.top - holder.bottom - ordersHeight);
+        Dimension card = mainPanel.landedSizeFor(product.getImage(), maxWidth, maxHeight);
+
+        // Centred, so a card narrower than the column sits in the middle instead of hugging a side.
+        // The same centring is applied when the column's own preview takes over, so the handover
+        // does not shift the card sideways.
+        int x = origin.x + holder.left + Math.max(0, (maxWidth - card.width) / 2);
+        mainPanel.setTargetLocation(new Point(x, origin.y + holder.top));
+        mainPanel.setTargetSize(card);
+        return card;
     }
 
  private void addData() {
