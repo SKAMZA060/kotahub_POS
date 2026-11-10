@@ -329,11 +329,13 @@ public class ReceiptPrinter implements Printable {
             PrinterJob job = PrinterJob.getPrinterJob();
             isKitchenCopy = kitchenCopy;
 
-            // 80mm thermal paper. The height is generous because java.awt.print cannot ask a page
-            // how tall its content turned out; the printer stops at the cut.
+            // The roll is 80mm on most thermal printers and 58mm on the cheap ones. Drawn at a
+            // hardcoded 80, a 58mm printer clipped every line - so the width is configured and the
+            // height stays generous, because java.awt.print cannot ask a page how tall its content
+            // turned out and the printer stops at the cut.
             Paper paper = new Paper();
-            double paperWidth = 80 * 72 / 25.4;
-            double paperHeight = 297 * 72 / 25.4;
+            double paperWidth = api.PrintSettings.paperWidthPoints();
+            double paperHeight = 297 * api.PrintSettings.POINTS_PER_MM;
             paper.setSize(paperWidth, paperHeight);
             paper.setImageableArea(5, 5, paperWidth - 10, paperHeight - 10);
 
