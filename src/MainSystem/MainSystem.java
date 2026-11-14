@@ -43,7 +43,7 @@ public class MainSystem extends JFrame {
 
         String remembered = LicenceStore.loadKey();
         if (remembered == null) {
-            showGate(null, null);
+            showOnboarding(null);
         } else {
             resume(remembered);
         }
@@ -73,23 +73,23 @@ public class MainSystem extends JFrame {
         }.execute();
     }
 
-    /**
-     * Turns a refusal into something a shopkeeper can act on.
-     *
-     * <p>"Licence is not valid" is the same text for expired, revoked and unknown, which is why the
-     * till used to look broken after a lapsed renewal. The wording points at renewing, because that
-     * is the one thing they can do from the Hub.
-     */
+    /** @see api.LicenceFailure#describe - one wording, shared with onboarding and the gate. */
     private static String messageFor(Throwable cause) {
-        if (cause instanceof HubApiException api && (api.getStatusCode() == 401 || api.getStatusCode() == 403)) {
-            return "This terminal's licence is not active. Renew it in Hub, then press the button "
-                    + "again - your sales, open orders and the order in progress are safe.";
-        }
-        if (cause instanceof HubApiException api && api.getStatusCode() >= 500) {
-            return "Hub could not check the licence just now. Press the button to try again.";
-        }
-        return "Could not reach Hub to check the licence: " + cause.getMessage()
-                + ". The till stays locked until a check succeeds.";
+        return api.LicenceFailure.describe(cause);
+    }
+
+    /**
+     * First run: setup rather than a bare licence field.
+     *
+     * <p>A fresh machine used to land on a key input with nothing around it - no word on where the
+     * key comes from, and no hint that the printer also had to be set up. The wizard covers both
+     * before the till opens, so the first sale is not also the printer test.
+     */
+    private void showOnboarding(String rememberedKey) {
+        setContentPane(new Forms.Onboarding(hubClient, this::openTerminal, rememberedKey));
+        revalidate();
+        repaint();
+        setLocationRelativeTo(null);
     }
 
     /**

@@ -104,6 +104,21 @@ build still succeeds and the upload step skips with a warning:
 
 Use a dedicated deploy user limited to that bucket, not an admin key.
 
+## First run
+
+A machine with no licence on file opens the setup wizard rather than a bare key field:
+
+1. **Welcome** - what the till needs: a licence key, and a printer that is switched on.
+2. **Licence** - the key, checked against Hub. Continue stays shut until it verifies, so a shop
+   cannot reach the counter with no session. A refusal says whether to renew, retry, or check the
+   connection rather than "licence is not valid", which was the same text for all three.
+3. **Printer** - the same controls Settings uses (see below), including the test slip. Skippable:
+   the choice can be made later.
+4. **Ready** - the shop name, the licence state and the printer, so both are confirmed before the
+   doors open.
+
+Only the licence is a hard prerequisite. Everything else can be changed afterwards.
+
 ## Starting a till
 
 An active internet connection and a valid Hub licence are required to open a terminal

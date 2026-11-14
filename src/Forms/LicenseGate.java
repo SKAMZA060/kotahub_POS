@@ -155,9 +155,7 @@ public final class LicenseGate extends JPanel {
                 } catch (Exception exception) {
                     Throwable cause = exception.getCause() == null ? exception : exception.getCause();
                     status.setForeground(new Color(176, 49, 37));
-                    status.setText(cause.getMessage() == null
-                            ? "Unable to validate licence. Check the key and connection."
-                            : cause.getMessage());
+                    status.setText(api.LicenceFailure.describe(cause));
                     connect.setEnabled(true);
                     licenseKey.setEnabled(true);
                     licenseKey.requestFocusInWindow();
