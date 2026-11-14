@@ -148,6 +148,51 @@ outbox durably stores it; an outbox write failure leaves the cart available for 
 Queued sales are identified as pending sync and are not represented as Hub-completed
 sales until the server accepts them.
 
+## Finding an item
+
+The till is worked from one line above the catalogue: scan a barcode, or type a name. A
+scanner gun is a keyboard, so it types into that box and presses Enter. Enter adds the item
+when exactly one matches; with several matches the grid narrows and the cashier chooses,
+because guessing would put the wrong product on a bill the customer is watching.
+
+A barcode is matched exactly, never by prefix - barcodes are numbered in runs, so a prefix
+match would add the neighbour's item. A code the cached catalogue does not have is still
+sent to Hub once, because stock may have been added from the dashboard since the last
+refresh.
+
+This works the same way in a kitchen. A prepared meal has no barcode, so in food service
+the barcode branch simply never hits and typing filters by name. Barcoded things a kitchen
+also sells - a cold drink, a packet of chips - are added in Hub under **Inventory →
+Counter**, and that is the only place a kitchen has anything for a scanner to find.
+
+## Receipts and the printer
+
+**Settings** in the header sets which printer receipts go to and how wide the roll is.
+Both are saved in `~/.kotahub/hub.properties` alongside the Hub URL, which is why saving
+never rewrites the file wholesale.
+
+- **Printer** - a receipt printer is usually the one holding a roll. Left on *System
+  default*, the job goes wherever the operating system sends it, which is how a till with
+  two printers produced slips on the wrong one. If the saved printer is later uninstalled,
+  printing falls back to the default rather than failing, and the settings screen says the
+  name is gone.
+- **Paper width** - 80 mm is standard; the small cheap printers take 58 mm. Drawing an
+  80 mm layout on a 58 mm roll clips the right-hand edge of every line, and nothing on
+  screen shows it. The default is 80 mm.
+- **Print test slip** prints the printer name, the width in force, and the widest line a
+  receipt actually uses - so a clipped edge is visible before a customer sees one. It saves
+  first, so what is tested is what was chosen.
+
+The same values can be set without the screen, for a rollout that provisions machines by
+script. `kotahub.print.widthMm` also accepts a system property or `KOTAHUB_PRINT_WIDTH_MM`;
+the printer name is read from the file only, so a developer override cannot look like a
+shop's saved choice:
+
+```properties
+kotahub.print.printerName=XP-58
+kotahub.print.widthMm=58
+```
+
 ## Tests
 
 ```sh

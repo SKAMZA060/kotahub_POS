@@ -14,6 +14,7 @@ import java.awt.print.Paper;
 import java.awt.print.Printable;
 import java.awt.print.PrinterException;
 import java.awt.print.PrinterJob;
+import javax.print.PrintService;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -319,32 +320,39 @@ public class ReceiptPrinter implements Printable {
     }
 
     /** Prints the customer copy, then the kitchen copy. */
+    /**
+     * Finds a printer by the name that was saved.
+     *
+     * <p>Returns null when nothing was saved, and also when the saved name no longer exists - a
+     * printer can be uninstalled or renamed between sessions. Printing then falls back to the system
+     * default rather than failing, because a receipt on the wrong printer is a nuisance while no
+     * receipt at all stops the queue.
+     */
+    static PrintService resolvePrinter(String savedName) {
+        if (savedName == null || savedName.isBlank()) {
+            return null;
+        }
+        String wanted = savedName.trim();
+        for (PrintService service : PrinterJob.lookupPrintServices()) {
+            if (wanted.equalsIgnoreCase(service.getName())) {
+                return service;
+            }
+        }
+        System.err.println("Saved printer '" + wanted + "' is not installed; using the default.");
+        return null;
+    }
+
     public void printReceipt() {
         printCopy(false, "Customer Copy");
         printCopy(true, "Kitchen Copy");
     }
 
     private void printCopy(boolean kitchenCopy, String copyName) {
+        isKitchenCopy = kitchenCopy;
         try {
-            PrinterJob job = PrinterJob.getPrinterJob();
-            isKitchenCopy = kitchenCopy;
-
-            // The roll is 80mm on most thermal printers and 58mm on the cheap ones. Drawn at a
-            // hardcoded 80, a 58mm printer clipped every line - so the width is configured and the
-            // height stays generous, because java.awt.print cannot ask a page how tall its content
-            // turned out and the printer stops at the cut.
-            Paper paper = new Paper();
-            double paperWidth = api.PrintSettings.paperWidthPoints();
-            double paperHeight = 297 * api.PrintSettings.POINTS_PER_MM;
-            paper.setSize(paperWidth, paperHeight);
-            paper.setImageableArea(5, 5, paperWidth - 10, paperHeight - 10);
-
-            PageFormat format = job.defaultPage();
-            format.setPaper(paper);
-            format.setOrientation(PageFormat.PORTRAIT);
-            job.setPrintable(this, format);
+            PrinterJob job = printerJobForReceipts();
+            job.setPrintable(this, receiptPageFormat(job));
             job.print();
-
             System.out.println(copyName + " printed successfully for order: " + orderNumber);
         } catch (PrinterException e) {
             // Continue with the other copy even if one fails.
@@ -352,7 +360,108 @@ public class ReceiptPrinter implements Printable {
         }
     }
 
-    /** Prints the customer copy, waits a second, then the kitchen copy. */
+    /**
+     * A job aimed at the shop's chosen printer, falling back to the system default.
+     *
+     * <p>Extracted so the test page and a real receipt cannot disagree about which printer to use.
+     */
+    static PrinterJob printerJobForReceipts() {
+        PrinterJob job = PrinterJob.getPrinterJob();
+        PrintService chosen = resolvePrinter(api.PrintSettings.printerName());
+        if (chosen != null) {
+            try {
+                job.setPrintService(chosen);
+            } catch (PrinterException e) {
+                // Not fatal: the default printer is still better than no receipt.
+                System.err.println("Could not use the saved printer: " + e.getMessage());
+            }
+        }
+        return job;
+    }
+
+    /**
+     * The roll, in points.
+     *
+     * <p>The height stays generous because java.awt.print cannot ask a page how tall its content
+     * turned out, and the printer stops at the cut. Shared by a receipt and the test page so a test
+     * that fits on paper proves the real one will.
+     */
+    static PageFormat receiptPageFormat(PrinterJob job) {
+        Paper paper = new Paper();
+        double paperWidth = api.PrintSettings.paperWidthPoints();
+        double paperHeight = 297 * api.PrintSettings.POINTS_PER_MM;
+        paper.setSize(paperWidth, paperHeight);
+        paper.setImageableArea(5, 5, paperWidth - 10, paperHeight - 10);
+
+        PageFormat format = job.defaultPage();
+        format.setPaper(paper);
+        format.setOrientation(PageFormat.PORTRAIT);
+        return format;
+    }
+
+    /**
+     * Prints a short test slip to the chosen printer.
+     *
+     * <p>A shop cannot find out whether a printer works without making a sale, which is the worst
+     * possible moment to discover it does not. This prints the two things that are usually wrong -
+     * which printer it went to, and whether the text fits the roll - so both are answered before the
+     * queue arrives.
+     *
+     * @return the printer it was sent to, or null when nothing was printed
+     */
+    public static String printTestPage(String shopName) {
+        PrinterJob job = printerJobForReceipts();
+        String target = job.getPrintService() == null ? "the default printer"
+                : job.getPrintService().getName();
+        try {
+            job.setPrintable((graphics, format, pageIndex) -> {
+                if (pageIndex > 0) {
+                    return Printable.NO_SUCH_PAGE;
+                }
+                Graphics2D g = (Graphics2D) graphics;
+                g.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING,
+                        java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                int width = (int) Math.round(format.getImageableWidth());
+                int y = 18;
+
+                y = line(g, "KOTAHUB", width, y, 15, java.awt.Font.BOLD, java.awt.Color.BLACK);
+                y = line(g, "Printer test", width, y, 9, java.awt.Font.PLAIN, java.awt.Color.DARK_GRAY);
+                y += 6;
+                y = line(g, shopName == null || shopName.isBlank() ? "Your shop" : shopName,
+                        width, y, 11, java.awt.Font.BOLD, java.awt.Color.BLACK);
+                y += 6;
+                y = line(g, "Printer: " + target, width, y, 8, java.awt.Font.PLAIN,
+                        java.awt.Color.DARK_GRAY);
+                y = line(g, "Roll: " + api.PrintSettings.paperWidthMm() + " mm", width, y, 8,
+                        java.awt.Font.PLAIN, java.awt.Color.DARK_GRAY);
+                y += 8;
+                // The widest line a receipt actually uses, so a clipped edge is visible here
+                // instead of on a customer's slip.
+                y = line(g, "1234567890 R1234.56 XXXXXXXX", width, y, 9, java.awt.Font.PLAIN,
+                        java.awt.Color.BLACK);
+                y += 8;
+                line(g, "If this is readable and not cut off, you are ready.",
+                        width, y, 9, java.awt.Font.PLAIN, java.awt.Color.BLACK);
+                return Printable.PAGE_EXISTS;
+            }, receiptPageFormat(job));
+            job.print();
+            return target;
+        } catch (PrinterException e) {
+            System.err.println("Test print failed: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /** Centres one line of text and returns the next y. */
+    private static int line(Graphics2D g, String text, int width, int y, int size, int style,
+            java.awt.Color colour) {
+        g.setFont(new java.awt.Font("SansSerif", style, size));
+        g.setColor(colour);
+        int textWidth = g.getFontMetrics().stringWidth(text);
+        g.drawString(text, Math.max(0, (width - textWidth) / 2), y);
+        return y + g.getFontMetrics().getHeight();
+    }
+
     public void printReceiptWithDelay() {
         try {
             printCopy(false, "Customer Copy");

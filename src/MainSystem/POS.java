@@ -249,6 +249,7 @@ public class POS extends javax.swing.JPanel {
     private void initializeAnimation(){
         header1.configure(session.getShopProfile());
         header1.onSignOff(signOffRequest);
+        header1.onSettings(this::openSettings);
         home = new PoSMain(client, session, saleSubmissionService);
         home.setOnItemClick(this::handleItemClick);
         // A barcode the cached catalogue does not have is still worth one exact, shop-scoped ask:
@@ -257,6 +258,25 @@ public class POS extends javax.swing.JPanel {
         
         mainPanel.setLayout(new BorderLayout());
         mainPanel.add(home);
+    }
+
+    /**
+     * Opens the till settings over the counter.
+     *
+     * <p>Modal on purpose: printing is being changed, and a sale completing mid-change would print
+     * one slip with the old setting and one with the new.
+     */
+    private void openSettings() {
+        java.awt.Window owner = javax.swing.SwingUtilities.getWindowAncestor(this);
+        Forms.SettingsDialog dialog = new Forms.SettingsDialog(
+                owner, session.getShopProfile() == null ? null : session.getShopProfile().shopName);
+        dialog.setVisible(true);
+        if (dialog.wasSaved()) {
+            // Next receipt picks the change up; nothing else has to be re-read.
+            Notifications.getInstance().show(Notifications.Type.SUCCESS,
+                    Notifications.Location.TOP_CENTER, "Till settings saved.");
+            home.focusFinder();
+        }
     }
 
     private void handleItemClick(Product product) {

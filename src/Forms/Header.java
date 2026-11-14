@@ -26,6 +26,7 @@ public class Header extends JPanel {
     private final JLabel session = Theme.muted("Licence verified", 12);
     private final JPanel shopBlock = new JPanel();
     private final JButton signOff = Theme.secondary("Sign off");
+    private final JButton settings = Theme.secondary("Settings");
 
     public Header() {
         setLayout(new BorderLayout());
@@ -61,8 +62,14 @@ public class Header extends JPanel {
         signOff.setVisible(false);
         signOff.setMargin(new java.awt.Insets(4, 10, 4, 10));
 
+        // Printer and paper width. Reachable from every screen because it is needed the moment a
+        // receipt comes out wrong, which is never a convenient time to hunt through menus.
+        settings.setFont(Theme.strong(11));
+        settings.setMargin(new java.awt.Insets(4, 10, 4, 10));
+
         JPanel chipRow = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         chipRow.setOpaque(false);
+        chipRow.add(settings);
         chipRow.add(signOff);
         chipRow.add(session);
 
@@ -86,6 +93,21 @@ public class Header extends JPanel {
     public void onSignOff(Runnable action) {
         signOff.setVisible(action != null);
         signOff.addActionListener(e -> {
+            if (action != null) {
+                action.run();
+            }
+        });
+    }
+
+    /**
+     * Offers the till settings: receipt printer and paper width.
+     *
+     * <p>Enabled even before a licence is verified, because a shop setting up a new till needs to
+     * know the printer works before it can take a sale.
+     */
+    public void onSettings(Runnable action) {
+        settings.setVisible(action != null);
+        settings.addActionListener(e -> {
             if (action != null) {
                 action.run();
             }
