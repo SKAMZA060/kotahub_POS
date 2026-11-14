@@ -39,6 +39,21 @@ public class PoSMain extends javax.swing.JPanel{
      private final Cart cartReference; // This should reference the actual cart component
   
      
+    /** The one line a cashier scans or types into. */
+    private FindBar findBar;
+
+    /** Every product on the till, so filtering and barcode matching read one list. */
+    private final java.util.List<Product> catalogue = new java.util.ArrayList<>();
+
+    /**
+     * Asked for a barcode the cached catalogue does not have. Null until the till supplies it.
+     *
+     * <p>The catalogue is a snapshot, so an item added at the Hub since the last refresh is invisible
+     * here. The barcode route is exact and shop-scoped, which makes it the right fallback: it either
+     * knows the item or the shop does not sell it.
+     */
+    private java.util.function.Function<String, Product> barcodeLookup;
+
     /** Shown in place of the grid when Hub returns no sellable items, instead of a blank void. */
     private java.awt.CardLayout productsCards;
     /**
@@ -67,9 +82,12 @@ public class PoSMain extends javax.swing.JPanel{
     private final SwingComponents.MainPanel itemPreview = new SwingComponents.MainPanel();
     private javax.swing.JPanel previewHolder;
 
-    private final JLabel emptyProducts = new JLabel(
+    /** The resting text when the shop genuinely has nothing to sell. */
+    private static final String EMPTY_CATALOGUE =
             "<html><div style='text-align:center;'>No items on this terminal yet.<br>"
-            + "Add them to your Hub catalogue and they appear here.</div></html>");
+            + "Add them to your Hub catalogue and they appear here.</div></html>";
+
+    private final JLabel emptyProducts = new JLabel(EMPTY_CATALOGUE);
 
     public PoSMain(HubApiClient client, HubSession session,
             SaleSubmissionService saleSubmissionService) {
@@ -129,7 +147,12 @@ public class PoSMain extends javax.swing.JPanel{
         productsHeader.setOpaque(false);
         productsHeader.add(Theme.sectionLabel("Products"), BorderLayout.WEST);
         productsHeader.add(Theme.muted("Tap an item to add it to the order", 11), BorderLayout.EAST);
-        productsCard.add(productsHeader, BorderLayout.NORTH);
+        // The heading and the find bar share the top edge: the bar is part of how you look at the
+        // catalogue, not a separate screen, so it must sit directly above the grid it filters.
+        JPanel productsTop = new JPanel(new BorderLayout(0, 8));
+        productsTop.setOpaque(false);
+        productsTop.add(productsHeader, BorderLayout.NORTH);
+        productsCard.add(productsTop, BorderLayout.NORTH);
 
         emptyProducts.setHorizontalAlignment(javax.swing.SwingConstants.CENTER);
         emptyProducts.setForeground(Theme.MUTED);
@@ -148,6 +171,8 @@ public class PoSMain extends javax.swing.JPanel{
         productsCard.add(productsBody, BorderLayout.CENTER);
         productsCards.show(productsBody, "empty");
 
+        productsTop.add(buildFindBar(), BorderLayout.CENTER);
+
         cart1.setPreferredSize(new Dimension(330, 0));
         cart1.setMinimumSize(new Dimension(320, 0));
 
@@ -155,6 +180,86 @@ public class PoSMain extends javax.swing.JPanel{
         add(productsCard, BorderLayout.CENTER);
         add(cart1, BorderLayout.EAST);
         revalidate();
+    }
+
+    /**
+     * Hands the bar the catalogue and the one way to put an item in the order.
+     *
+     * <p>Called after every catalogue load. The lookup is optional because a caller that has no Hub
+     * session - a preview or a test - can still filter what it was given.
+     */
+    public void configureFinder(java.util.function.Function<String, Product> lookup) {
+        this.barcodeLookup = lookup;
+        if (findBar != null) {
+            findBar.setLookup(lookup);
+        }
+    }
+
+    /** Replaces the catalogue the finder searches. Tiles are rebuilt by {@link #addItem}. */
+    public void setCatalogue(java.util.List<Product> products) {
+        catalogue.clear();
+        if (products != null) {
+            catalogue.addAll(products);
+        }
+    }
+
+    /** Puts the caret in the scan line. Called on open and after each add. */
+    public void focusFinder() {
+        if (findBar != null) {
+            findBar.focusField();
+        }
+    }
+
+    private FindBar buildFindBar() {
+        findBar = FindBar.withLookup(
+                catalogue,
+                this::showMatches,
+                // Straight into the order. A tile adds itself when clicked, but a scanned item has no
+                // tile to click, so this is the one place the cart is fed without a tile involved.
+                product -> {
+                    cartReference.addItemToCart(product, 1);
+                    if (onItemClick != null) {
+                        // Still tell the till, so its own fly-to-cart preview runs for a scan too.
+                        onItemClick.accept(product);
+                    }
+                },
+                this::showAll);
+        return findBar;
+    }
+
+    /**
+     * Narrows the grid to the matches.
+     *
+     * <p>Toggles visibility rather than rebuilding tiles: each tile already holds its product, and
+     * {@link Swing.WrapLayout} skips invisible components, so reflow is correct without destroying
+     * and recreating images on every keystroke.
+     */
+    private void showMatches(java.util.List<Product> matches) {
+        java.util.Set<Product> keep = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        keep.addAll(matches);
+        boolean any = false;
+        for (java.awt.Component component : panelItem.getComponents()) {
+            if (component instanceof Item item && item.getData() != null) {
+                boolean visible = keep.contains(item.getData());
+                item.setVisible(visible);
+                any |= visible;
+            }
+        }
+        productsCards.show(productsBody, any ? "grid" : "empty");
+        if (!any) {
+            emptyProducts.setText("Nothing matches that. Clear the box to see everything.");
+        }
+        panelItem.revalidate();
+        panelItem.repaint();
+    }
+
+    /** Restores every tile, where an empty search box means "the whole shop". */
+    private void showAll() {
+        for (java.awt.Component component : panelItem.getComponents()) {
+            component.setVisible(true);
+        }
+        emptyProducts.setText(EMPTY_CATALOGUE);
+        refreshEmptyState();
     }
 
     /** Toggles between the product grid and the empty hint after a catalogue load. */
@@ -172,6 +277,8 @@ public class PoSMain extends javax.swing.JPanel{
     }
 
  public void addItem(Product data) {
+        // The finder searches this list, so a tile and a search hit are always the same objects.
+        catalogue.add(data);
         Item item = new Item();
         item.setData(data);
         item.setCartReference(cartReference); // Use the embedded cart

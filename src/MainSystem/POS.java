@@ -17,6 +17,8 @@ import org.jdesktop.animation.timing.Animator;
 import org.jdesktop.animation.timing.TimingTargetAdapter;
 import org.jdesktop.animation.timing.interpolation.PropertySetter;
 import api.HubApiClient;
+import api.HubApiException;
+import api.HubProduct;
 import api.HubProductRepository;
 import api.HubSession;
 import api.SaleSubmissionService;
@@ -248,7 +250,10 @@ public class POS extends javax.swing.JPanel {
         header1.configure(session.getShopProfile());
         header1.onSignOff(signOffRequest);
         home = new PoSMain(client, session, saleSubmissionService);
-        home.setOnItemClick(this::handleItemClick); 
+        home.setOnItemClick(this::handleItemClick);
+        // A barcode the cached catalogue does not have is still worth one exact, shop-scoped ask:
+        // the item may have been added at the Hub since the last refresh.
+        home.configureFinder(this::lookUpBarcode);
         
         mainPanel.setLayout(new BorderLayout());
         mainPanel.add(home);
@@ -318,6 +323,41 @@ public class POS extends javax.swing.JPanel {
         return card;
     }
 
+    /**
+     * Asks the Hub for one barcode.
+     *
+     * <p>Returns null for anything that is not a hit, including a 404, because "the shop does not sell
+     * this" is a normal answer that the scan line shows as a message. Only an unexpected failure is
+     * worth interrupting the cashier for, and even then the sale itself is unaffected.
+     */
+    private Product lookUpBarcode(String barcode) {
+        try {
+            HubProduct found = productRepository.getByBarcode(session.getAccessToken(), barcode);
+            if (found == null) {
+                return null;
+            }
+            Product product = new Product();
+            product.setProductId(found.id == null ? 0 : found.id.intValue());
+            product.setProductName(found.productName == null ? "" : found.productName);
+            product.setProductPrice(found.unitPrice == null ? 0d : found.unitPrice);
+            product.setProductCategory(found.category == null ? "" : found.category);
+            product.setBarcode(found.barcode);
+            product.setPrepared(found.prepared);
+            home.addItem(product);
+            return product;
+        } catch (HubApiException e) {
+            if (e.getStatusCode() != 404) {
+                Notifications.getInstance().show(
+                        Notifications.Type.WARNING,
+                        Notifications.Location.TOP_CENTER,
+                        "Could not check that barcode: " + e.getMessage());
+            }
+            return null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
  private void addData() {
         home.getPanelItem().removeAll();
         new javax.swing.SwingWorker<List<Product>, Void>() {
@@ -335,6 +375,9 @@ public class POS extends javax.swing.JPanel {
                     home.revalidate();
                     home.repaint();
                     home.refreshEmptyState();
+                    // The gun types into whatever has focus, so the pointer starts here rather than
+                    // wherever the last click left it.
+                    home.focusFinder();
                 } catch (Exception e) {
                     Throwable cause = e.getCause() == null ? e : e.getCause();
                     Notifications.getInstance().show(
