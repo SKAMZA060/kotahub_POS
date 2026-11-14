@@ -343,6 +343,7 @@ public class POS extends javax.swing.JPanel {
             product.setProductCategory(found.category == null ? "" : found.category);
             product.setBarcode(found.barcode);
             product.setPrepared(found.prepared);
+            home.addToCatalogue(product);
             home.addItem(product);
             return product;
         } catch (HubApiException e) {
@@ -359,7 +360,9 @@ public class POS extends javax.swing.JPanel {
     }
 
  private void addData() {
-        home.getPanelItem().removeAll();
+        // Clears the grid and the finder's list in one step, so a refresh cannot leave the finder
+        // matching products that no longer have a tile.
+        home.beginCatalogueLoad();
         new javax.swing.SwingWorker<List<Product>, Void>() {
             @Override
             protected List<Product> doInBackground() throws Exception {

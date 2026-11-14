@@ -195,11 +195,22 @@ public class PoSMain extends javax.swing.JPanel{
         }
     }
 
-    /** Replaces the catalogue the finder searches. Tiles are rebuilt by {@link #addItem}. */
-    public void setCatalogue(java.util.List<Product> products) {
+    /**
+     * Empties the grid and the list the finder searches, before a catalogue is rebuilt.
+     *
+     * <p>Both must be cleared together. {@link #addItem} appends, so a refresh that cleared only the
+     * tiles would leave stale entries behind - and because the grid locates a tile by identity, a
+     * stale entry means a search result with no tile to highlight or animate.
+     */
+    public void beginCatalogueLoad() {
         catalogue.clear();
-        if (products != null) {
-            catalogue.addAll(products);
+        panelItem.removeAll();
+    }
+
+    /** Adds a product the catalogue load did not include, such as one just found by barcode. */
+    public void addToCatalogue(Product product) {
+        if (product != null) {
+            catalogue.add(product);
         }
     }
 
