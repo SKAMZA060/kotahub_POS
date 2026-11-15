@@ -52,7 +52,7 @@ public final class LicenseGate extends JPanel {
         JLabel brand = new JLabel("KOTAHUB", JLabel.CENTER);
         brand.setForeground(ORANGE);
         brand.setFont(Theme.strong(30));
-        JLabel subtitle = new JLabel("Kitchen point of sale · Connected to SpazaHub", JLabel.CENTER);
+        JLabel subtitle = new JLabel("Kitchen point of sale · Connected to MySpazaPOS", JLabel.CENTER);
         subtitle.setForeground(Theme.MUTED);
         subtitle.setFont(Theme.body(13));
 

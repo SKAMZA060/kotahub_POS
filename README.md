@@ -1,6 +1,6 @@
 # Kotahub
 
-Kotahub is a Java desktop point-of-sale terminal for SpazaHub. Hub is authoritative for
+Kotahub is a Java desktop point-of-sale terminal for MySpazaPOS. Hub is authoritative for
 licence access, shop profile, the product catalogue, and completed sales. The desktop
 application retains the till/cart interaction and does not expose the legacy
 administration and management screens.
