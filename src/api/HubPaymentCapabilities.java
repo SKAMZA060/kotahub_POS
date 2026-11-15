@@ -23,6 +23,19 @@ public class HubPaymentCapabilities {
         public String label() {
             return displayName == null || displayName.isBlank() ? id : displayName;
         }
+
+        /**
+         * The name to fit on a payment button, where the cart column is about 270px wide.
+         *
+         * <p>"Peach Payments" does not fit beside Cash and one other gateway, and a clipped label is
+         * worse than a shorter one: the cashier has to guess which button they are pressing. The
+         * first word is the brand anyway; {@link #label} stays the full name for receipts.
+         */
+        public String shortLabel() {
+            String full = label();
+            int space = full.indexOf(' ');
+            return space > 0 ? full.substring(0, space) : full;
+        }
     }
 
     /** True when no gateway may be used, so the payment has to be recorded by hand. */

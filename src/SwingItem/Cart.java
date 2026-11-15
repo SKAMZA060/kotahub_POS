@@ -52,13 +52,24 @@ public class Cart extends JPanel {
     private HubShopProfile shopProfile;
     private OrderPanel orderPanelInstance;
     /**
-     * Gateway behind each payment method, aligned to the combo's indices.
+     * Gateway behind each payment button, aligned to the buttons' order.
      *
-     * <p>Kept beside the list rather than inside it because the combo holds Strings: a NetBeans
-     * save regenerates {@code cmdPaymentMethod} as {@code JComboBox<String>}, which would silently
-     * break a combo that stored provider objects. Index 0 is always cash, so it is always null here.
+     * <p>Kept beside the buttons rather than inside them because the buttons hold only text: index 0
+     * is always cash, so it is always null here.
      */
     private final java.util.List<HubPaymentCapabilities.Provider> paymentProviders =
+            new java.util.ArrayList<>();
+
+    /**
+     * One button per method the shop can actually take, side by side.
+     *
+     * <p>This was a drop-down. A cashier serving a queue picks the method once per sale, and a list
+     * that has to be opened to see whether a card is even possible hid the answer. The row shows
+     * every option at once, in the order the shop will reach for them.
+     */
+    private final JPanel paymentRow = new JPanel(new java.awt.GridLayout(1, 0, 8, 0));
+    private final javax.swing.ButtonGroup paymentGroup = new javax.swing.ButtonGroup();
+    private final java.util.List<javax.swing.JToggleButton> paymentButtons =
             new java.util.ArrayList<>();
     private boolean processingTransaction;
     private HubSaleRequest unresolvedSaleRequest;
@@ -458,8 +469,8 @@ public class Cart extends JPanel {
      * a receipt and in the Hub's payment_method column.
      */
     public String getPaymentMethod() {
-        String selected = (String) cmdPaymentMethod.getSelectedItem();
-        return selected == null ? PAYMENT_CASH : selected;
+        HubPaymentCapabilities.Provider provider = selectedProvider();
+        return provider == null ? PAYMENT_CASH : provider.label();
     }
 
     /**
@@ -470,11 +481,12 @@ public class Cart extends JPanel {
      * there because the Hub said this shop is configured to charge through it.
      */
     private HubPaymentCapabilities.Provider selectedProvider() {
-        int index = cmdPaymentMethod.getSelectedIndex();
-        if (index < 0 || index >= paymentProviders.size()) {
-            return null;
+        for (int index = 0; index < paymentButtons.size(); index++) {
+            if (paymentButtons.get(index).isSelected()) {
+                return index < paymentProviders.size() ? paymentProviders.get(index) : null;
+            }
         }
-        return paymentProviders.get(index);
+        return null;
     }
 
     private String getCurrentTime() {
@@ -504,37 +516,73 @@ public class Cart extends JPanel {
      */
     private void initializePaymentMethods() {
         String previous = getPaymentMethod();
-        cmdPaymentMethod.removeAllItems();
+
+        paymentRow.removeAll();
+        paymentGroup.clearSelection();
+        paymentButtons.clear();
         paymentProviders.clear();
 
-        // Cash is index 0 and always present: it always works, so the till can always trade.
-        cmdPaymentMethod.addItem(PAYMENT_CASH);
-        paymentProviders.add(null);
+        // Cash is always first and always present: it needs no credential, so the till can always
+        // trade even when the Hub is unreachable.
+        addPaymentButton("Cash", null);
 
-        if (hubClient == null || accessToken == null) {
-            return;
-        }
-        try {
-            HubPaymentCapabilities capabilities =
-                    hubClient.getPaymentCapabilities(accessToken, "DESKTOP");
-            for (HubPaymentCapabilities.Provider provider : capabilities.chargeable()) {
-                cmdPaymentMethod.addItem(provider.label());
-                paymentProviders.add(provider);
+        if (hubClient != null && accessToken != null) {
+            try {
+                HubPaymentCapabilities capabilities =
+                        hubClient.getPaymentCapabilities(accessToken, "DESKTOP");
+                for (HubPaymentCapabilities.Provider provider : capabilities.chargeable()) {
+                    addPaymentButton(provider.shortLabel(), provider);
+                }
+                if (!capabilities.canCharge()) {
+                    logger.info("Gateway payments unavailable for this shop: {}", capabilities.reason);
+                }
+            } catch (HubApiException e) {
+                // Cash still works, so a Hub hiccup must not block the till from trading.
+                logger.warn("Could not load payment methods from Hub", e);
             }
-            if (!capabilities.canCharge()) {
-                logger.info("Gateway payments unavailable for this shop: {}", capabilities.reason);
-            }
-        } catch (HubApiException e) {
-            // Cash still works, so a Hub hiccup must not block the till from trading.
-            logger.warn("Could not load payment methods from Hub", e);
         }
 
-        int keep = cmdPaymentMethod.getItemCount() - 1;
-        for (int index = 1; index <= keep; index++) {
-            if (previous != null && previous.equals(cmdPaymentMethod.getItemAt(index))) {
-                cmdPaymentMethod.setSelectedIndex(index);
-                break;
+        selectPaymentMethod(previous);
+        paymentRow.revalidate();
+        paymentRow.repaint();
+    }
+
+    /** Adds one method to the row and keeps the three parallel lists aligned. */
+    private void addPaymentButton(String label, HubPaymentCapabilities.Provider provider) {
+        javax.swing.JToggleButton button = new javax.swing.JToggleButton(label);
+        // 12pt with almost no side padding: three methods have to share about 270px, and the default
+        // FlatLaf margins clipped "SnapScan" to "SnapSc...".
+        button.setFont(Theme.body(12));
+        button.setFocusPainted(false);
+        button.setMargin(new java.awt.Insets(0, 0, 0, 0));
+        button.setPreferredSize(new Dimension(0, 38));
+        // FlatLaf draws a selected toggle in the accent colour, so the chosen method is legible at a
+        // glance rather than needing the label read.
+        button.putClientProperty(FlatClientProperties.STYLE,
+                "arc:10;margin:0,6,0,6;selectedBackground:#E2622B;selectedForeground:#FFFFFF;");
+
+        paymentGroup.add(button);
+        paymentButtons.add(button);
+        paymentProviders.add(provider);
+        paymentRow.add(button);
+    }
+
+    /**
+     * Restores the method that was selected before the list changed.
+     *
+     * <p>Falls back to cash, which every shop has, so the row is never left with nothing selected.
+     */
+    private void selectPaymentMethod(String value) {
+        for (int index = 0; index < paymentButtons.size(); index++) {
+            HubPaymentCapabilities.Provider provider = paymentProviders.get(index);
+            String label = provider == null ? PAYMENT_CASH : provider.label();
+            if (label.equals(value)) {
+                paymentButtons.get(index).setSelected(true);
+                return;
             }
+        }
+        if (!paymentButtons.isEmpty()) {
+            paymentButtons.get(0).setSelected(true);
         }
     }
 
@@ -588,7 +636,6 @@ public class Cart extends JPanel {
         cmdCustomer = new JTextField();
         scroll = new javax.swing.JScrollPane();
         panelRound2 = new Swing.PanelRound();
-        cmdPaymentMethod = new javax.swing.JComboBox<>();
         cmdPay = Theme.primary("Process transaction");
         cmdClear = Theme.secondary("Clear");
         lbTotal = new javax.swing.JLabel("R0.00");
@@ -609,8 +656,7 @@ public class Cart extends JPanel {
         scroll.getViewport().setOpaque(false);
         scroll.setViewportView(panelRound2);
 
-        cmdPaymentMethod.setFont(Theme.body(13));
-        cmdPaymentMethod.putClientProperty(FlatClientProperties.STYLE, "arc:10;");
+        paymentRow.setOpaque(false);
 
         lbTotal.setFont(Theme.strong(24));
         lbTotal.setForeground(Theme.INK);
@@ -646,7 +692,7 @@ public class Cart extends JPanel {
         totalRow.add(lbTotal, BorderLayout.EAST);
 
         summary.add(totalRow);
-        summary.add(cmdPaymentMethod);
+        summary.add(paymentRow);
         summary.add(Box.createRigidArea(new Dimension(0, 10)));
         summary.add(cmdPay);
 
@@ -678,7 +724,6 @@ public class Cart extends JPanel {
     private JButton cmdClear;
     private JTextField cmdCustomer;
     private JButton cmdPay;
-    private javax.swing.JComboBox<String> cmdPaymentMethod;
     private javax.swing.JLabel lbTotal;
     private Swing.PanelRound panelRound2;
     private javax.swing.JScrollPane scroll;
