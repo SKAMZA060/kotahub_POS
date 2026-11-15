@@ -3,6 +3,13 @@
   "configurations": [
     {
       "type": "java",
+      "name": "Main",
+      "request": "launch",
+      "mainClass": "Main.Main",
+      "projectName": ""
+    },
+    {
+      "type": "java",
       "name": "Kotahub - kitchen till (local hub)",
       "request": "launch",
       "mainClass": "Main.Main",
