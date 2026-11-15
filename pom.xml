@@ -49,7 +49,14 @@
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
-            <version>1.7.36</version>
+            <version>2.0.12</version>
+        </dependency>
+        <!-- Without a binding SLF4J prints "Failed to load class StaticLoggerBinder" and drops every
+             log line, which is how a field failure on this till left no trace anywhere. -->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-simple</artifactId>
+            <version>2.0.12</version>
         </dependency>
         <dependency>
             <groupId>com.github.DJ-Raven</groupId>

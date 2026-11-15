@@ -1,0 +1,20 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "java",
+      "name": "Kotahub - kitchen till (local hub)",
+      "request": "launch",
+      "mainClass": "Main.Main",
+      "projectName": "kotahub",
+      "vmArgs": "-Dkotahub.hub.baseUrl=http://127.0.0.1:8081"
+    },
+    {
+      "type": "java",
+      "name": "Kotahub - kitchen till (saved settings)",
+      "request": "launch",
+      "mainClass": "Main.Main",
+      "projectName": "kotahub"
+    }
+  ]
+}
