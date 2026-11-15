@@ -109,8 +109,10 @@ public class MainSystem extends JFrame {
         revalidate();
         repaint();
         if (rememberedKey != null && failed) {
-            // The check failed: keep the key on file so a renewal is picked up automatically.
-            System.out.println("Kotahub: licence check failed, key kept for the next attempt.");
+            // Printed with the reason, because "licence check failed" on its own sends whoever reads
+            // the terminal to the licence when the usual cause is that Hub is not running.
+            System.out.println("Kotahub: the till could not open - " + message
+                    + " The key stays on file, so a renewal is picked up automatically.");
         }
     }
 
